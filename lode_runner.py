@@ -148,6 +148,11 @@ class Player:
             self.dig_timer = DIG_TIMER
             level.dig_hole(self, self.dig_direction)
 
+        # While climbing with no horizontal input, gently center the player
+        # over the ladder column so one-tile-wide openings are easy to pass.
+        if self.on_ladder and self.vy != 0 and self.vx == 0:
+            self.center_on_ladder(level)
+
         # Apply movement
         new_x = self.x + self.vx
         new_y = self.y + self.vy
@@ -161,7 +166,14 @@ class Player:
         # Check wall collisions
         if not self.check_collision(new_x, self.y, level):
             self.x = new_x
-        if not self.check_collision(self.x, new_y, level):
+        if self.on_ladder and self.vy != 0:
+            # While climbing only the column the player's body starts in
+            # matters. The player is 32px wide but ladder openings in a
+            # platform are one tile wide, so a four-corner check would make
+            # them nearly impossible to pass through.
+            if not self.check_climb_collision(self.x, new_y, level):
+                self.y = new_y
+        elif not self.check_collision(self.x, new_y, level):
             self.y = new_y
 
         # Clamp to grid
@@ -196,6 +208,45 @@ class Player:
             # A hole that has been filled (entity fell in) is walkable
             if tile in [TILE_HOLE_LEFT, TILE_HOLE_RIGHT, TILE_HOLE_BOTH]:
                 if level.is_hole_filled(feet_x, feet_y):
+                    return True
+        return False
+
+    def center_on_ladder(self, level):
+        """Nudge the player horizontally toward the ladder they are climbing."""
+        cy = int(self.y // TILE_SIZE)
+        feet_y = int((self.y + TILE_SIZE - 2) // TILE_SIZE)
+        center = int((self.x + TILE_SIZE // 2) // TILE_SIZE)
+        top_left = int(self.x // TILE_SIZE)
+
+        ladder_col = None
+        for col in (top_left, center):
+            if not 0 <= col < GRID_WIDTH:
+                continue
+            if any(0 <= row < GRID_HEIGHT and level.grid[row][col] == TILE_LADDER
+                   for row in (cy, feet_y)):
+                ladder_col = col
+                break
+
+        if ladder_col is None:
+            return
+
+        target_x = ladder_col * TILE_SIZE
+        if self.x > target_x:
+            self.x = max(target_x, self.x - PLAYER_SPEED)
+        elif self.x < target_x:
+            self.x = min(target_x, self.x + PLAYER_SPEED)
+
+    def check_climb_collision(self, x, y, level):
+        """Collision check used while climbing a ladder: only the column the
+        player's body starts in is tested so the player can pass through a
+        platform where a ladder punches through it."""
+        cx = int(x // TILE_SIZE)
+        top = int((y + 2) // TILE_SIZE)
+        bottom = int((y + TILE_SIZE - 2) // TILE_SIZE)
+
+        for cy in (top, bottom):
+            if 0 <= cx < GRID_WIDTH and 0 <= cy < GRID_HEIGHT:
+                if level.grid[cy][cx] == TILE_BRICK:
                     return True
         return False
 
@@ -414,36 +465,51 @@ class Level:
         self.generate_level()
 
     def generate_level(self):
-        # Build a classic Lode Runner style level
+        # Build a classic Lode Runner style level.
         # Floor at bottom
         for x in range(GRID_WIDTH):
             self.grid[GRID_HEIGHT - 1][x] = TILE_BRICK
 
-        # Random platforms
-        for y in range(GRID_HEIGHT - 4, 0, -3):
-            platform_start = random.randint(0, GRID_WIDTH - 8)
-            platform_end = platform_start + random.randint(4, 8)
-            for x in range(platform_start, min(platform_end, GRID_WIDTH)):
-                self.grid[y][x] = TILE_BRICK
-            # Add some gaps
-            if random.random() < 0.3 and platform_end - platform_start > 4:
-                gap_x = random.randint(platform_start + 1, platform_end - 2)
-                self.grid[y][gap_x] = TILE_EMPTY
+        # Platforms are built bottom-up, 3 rows apart. Each one is anchored
+        # above the platform below and gets at least one ladder that runs
+        # from the lower platform's surface, through this platform's brick
+        # row, up to its top surface. That guarantees every platform (and
+        # therefore every piece of gold) can be reached from the floor.
+        tier_rows = range(GRID_HEIGHT - 4, 0, -3)  # 14, 11, 8, 5, 2
+        lower_start, lower_end = 0, GRID_WIDTH - 1  # floor spans full width
 
-        # Add ladders connecting platforms
-        for y in range(GRID_HEIGHT - 2, 1, -1):
-            if random.random() < 0.4:
-                ladder_x = random.randint(1, GRID_WIDTH - 2)
-                # Check if there's a platform above
-                has_platform_above = False
-                for check_y in range(max(0, y - 3), y):
-                    if self.grid[check_y][ladder_x] == TILE_BRICK:
-                        has_platform_above = True
-                        break
-                if has_platform_above or random.random() < 0.3:
-                    for ly in range(y, max(0, y - 4), -1):
-                        if self.grid[ly][ladder_x] != TILE_BRICK:
-                            self.grid[ly][ladder_x] = TILE_LADDER
+        for row in tier_rows:
+            length = random.randint(5, 8)
+
+            # Anchor the platform over the surface below so a connecting
+            # ladder can land on both.
+            anchor = random.randint(max(1, lower_start),
+                                    min(GRID_WIDTH - 2, lower_end))
+
+            start = max(1, min(anchor - random.randint(1, length - 1),
+                               GRID_WIDTH - 1 - length))
+            end = start + length - 1
+            for x in range(start, end + 1):
+                self.grid[row][x] = TILE_BRICK
+
+            # Pick ladder columns inside both this platform and the one
+            # below. The anchor column is always valid.
+            ladder_columns = {anchor}
+            if random.random() < 0.5:
+                overlap = [x for x in range(max(start, lower_start),
+                                            min(end, lower_end) + 1)
+                           if x != anchor]
+                if overlap:
+                    ladder_columns.add(random.choice(overlap))
+
+            for ladder_x in ladder_columns:
+                # Four tiles: this platform's surface, its brick row (which
+                # the ladder replaces so it is actually climbable), the gap
+                # below, and the surface of the platform underneath.
+                for ly in range(row - 1, row + 3):
+                    self.grid[ly][ladder_x] = TILE_LADDER
+
+            lower_start, lower_end = start, end
 
         # Add ropes
         for y in range(2, GRID_HEIGHT - 2):
@@ -480,7 +546,8 @@ class Level:
                 self.guard_spawns.append((x * TILE_SIZE, y * TILE_SIZE))
 
         if not self.guard_spawns:
-            self.guard_spawns.append((5 * TILE_SIZE, 14 * TILE_SIZE))
+            self.guard_spawns.append(((GRID_WIDTH - 3) * TILE_SIZE,
+                                      (GRID_HEIGHT - 2) * TILE_SIZE))
 
     def dig_hole(self, player, direction):
         """Dig a hole in the brick below and to the side of the player."""
