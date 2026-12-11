@@ -28,7 +28,7 @@ PANEL_W = 280
 WIDTH, HEIGHT = ARENA_W + PANEL_W, ARENA_H
 FPS = 60
 
-BASE_SPEED = 12.0          # grid cells per second at the start of a round
+BASE_SPEED = 18.0          # grid cells per second at the start of a round
 MAX_SPEED = 24.0
 SPEED_STEP = 1.0
 SPEED_INTERVAL = 4.0       # seconds between speed-ups
