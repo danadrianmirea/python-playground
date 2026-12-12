@@ -5,7 +5,8 @@ Explore randomly generated dungeons, fight monsters with bump attacks,
 collect gold and potions, level up, and descend ten floors to escape.
 
 Controls:
-    Move            Arrow keys / WASD / hjkl (y u b n for diagonals)
+    Move            Arrow keys / WASD / hjkl (y u b n for diagonals);
+                    hold a direction to keep moving
     Wait a turn     Space
     Drink potion    Q
     Descend stairs  Enter or .   (stand on the > tile)
@@ -37,6 +38,10 @@ MAP_H = 50
 FOV_RADIUS = 9
 DEPTH_MAX = 10
 FPS = 60
+
+# Auto-repeat for held movement keys (milliseconds)
+REPEAT_DELAY = 220       # pause after the first step before repeating
+REPEAT_INTERVAL = 90     # time between repeated steps
 
 WALL = 0
 FLOOR = 1
@@ -271,11 +276,14 @@ class Game:
         self.enemies = []
         self.items = []
         self.stairs = (0, 0)
+        self.held_keys = []
+        self.repeat_at = 0
 
     # -- game lifecycle -----------------------------------------------------
     def new_game(self):
         self.player = Player()
         self.messages = []
+        self.held_keys = []
         self.state = PLAYING
         self.start_level(1)
 
@@ -391,6 +399,10 @@ class Game:
     # -- player actions -----------------------------------------------------
     def handle_key(self, key):
         if key in KEYMAP:
+            if key in self.held_keys:
+                return
+            self.held_keys.append(key)
+            self.repeat_at = pygame.time.get_ticks() + REPEAT_DELAY
             dx, dy = KEYMAP[key]
             if self.try_move(dx, dy):
                 self.end_turn()
@@ -399,6 +411,18 @@ class Game:
         elif key == pygame.K_q:
             self.quaff()
         elif key == pygame.K_SPACE:
+            self.end_turn()
+
+    def process_repeats(self):
+        """Keep stepping while a movement key is held down."""
+        if self.state != PLAYING or not self.held_keys:
+            return
+        now = pygame.time.get_ticks()
+        if now < self.repeat_at:
+            return
+        self.repeat_at = now + REPEAT_INTERVAL
+        dx, dy = KEYMAP[self.held_keys[-1]]
+        if self.try_move(dx, dy):
             self.end_turn()
 
     def try_move(self, dx, dy):
@@ -702,6 +726,11 @@ class Game:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
+                elif event.type == pygame.KEYUP:
+                    if event.key in self.held_keys:
+                        self.held_keys.remove(event.key)
+                elif event.type == pygame.WINDOWFOCUSLOST:
+                    self.held_keys = []
                 elif event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_ESCAPE:
                         running = False
@@ -712,6 +741,7 @@ class Game:
                         self.handle_key(event.key)
                     elif event.key == pygame.K_r:
                         self.new_game()
+            self.process_repeats()
             self.draw()
         pygame.quit()
 
