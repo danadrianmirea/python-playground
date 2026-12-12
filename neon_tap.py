@@ -28,12 +28,13 @@ LANES_X = (WINDOW_W - LANE_W * LANE_COUNT) // 2
 JUDGE_Y = 590
 FPS = 60
 
-BPM = 92                    # was 132; slowed ~30% to ease difficulty
+BPM = 132
 BEAT = 60.0 / BPM
 BARS = 40
 SONG_BEATS = BARS * 4
 SONG_END = SONG_BEATS * BEAT + 1.0
 FALL_SPEED = 430.0          # pixels per second
+NOTE_DENSITY = 0.5          # fraction of each bar's notes kept (1.0 = all)
 
 PERFECT_WINDOW = 0.045      # seconds
 GOOD_WINDOW = 0.090
@@ -111,10 +112,15 @@ def build_chart():
         start = bar * 4
         eligible = [p for p in BAR_PATTERNS if bar >= p["min_bar"]]
         pattern = random.choice(eligible)
+        bar_notes = []
         for offset, lane in pattern["notes"]:
             lanes = lane if isinstance(lane, tuple) else (lane,)
             for ln in lanes:
-                notes.append(Note(start + offset, ln))
+                bar_notes.append(Note(start + offset, ln))
+        keep = max(1, round(len(bar_notes) * NOTE_DENSITY))
+        if keep < len(bar_notes):
+            bar_notes = random.sample(bar_notes, keep)
+        notes.extend(bar_notes)
     notes.sort(key=lambda n: n.time)
     return notes
 
