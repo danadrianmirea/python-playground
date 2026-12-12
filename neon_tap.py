@@ -28,7 +28,7 @@ LANES_X = (WINDOW_W - LANE_W * LANE_COUNT) // 2
 JUDGE_Y = 590
 FPS = 60
 
-BPM = 132
+BPM = 92                    # was 132; slowed ~30% to ease difficulty
 BEAT = 60.0 / BPM
 BARS = 40
 SONG_BEATS = BARS * 4
