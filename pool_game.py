@@ -2,7 +2,6 @@ import pygame
 import math
 import pymunk
 import random
-import ctypes
 import json
 import os
 
@@ -13,9 +12,11 @@ pygame.init()
 DEBUG = False
 
 # Get the user's screen dimensions
-user32 = ctypes.windll.user32
-SCREEN_WIDTH = user32.GetSystemMetrics(0)  # Width
-SCREEN_HEIGHT = user32.GetSystemMetrics(1)  # Height
+try:
+    SCREEN_WIDTH, SCREEN_HEIGHT = pygame.display.get_desktop_sizes()[0]
+except (AttributeError, IndexError, pygame.error):
+    info = pygame.display.Info()
+    SCREEN_WIDTH, SCREEN_HEIGHT = info.current_w, info.current_h
 
 # Calculate the maximum game dimensions while accounting for window decorations and taskbar
 # Assuming taskbar is 40px and window decorations are 30px
