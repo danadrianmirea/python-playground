@@ -2,13 +2,13 @@
 Neon Tap - a four-lane falling-note rhythm game built with Pygame.
 
 Notes fall down four lanes and you hit them as they cross the judgment
-line: D F J K. Hit windows are +/-45 ms for PERFECT and +/-90 ms for GOOD;
+line: 1 2 3 4. Hit windows are +/-45 ms for PERFECT and +/-90 ms for GOOD;
 missing a note breaks your combo, and your accuracy decides your rank at
 the end of the song. The music is synthesized with numpy, and the chart is
 generated procedurally, so there are no asset files.
 
 Controls:
-    D F J K        Hit lanes 1-4
+    1 2 3 4        Hit lanes 1-4
     Space / Enter  Start / retry
     Esc            Quit
 """
@@ -56,8 +56,8 @@ LANE_COLORS = [
     (255, 210, 90),
     (125, 255, 150),
 ]
-LANE_LABELS = ("D", "F", "J", "K")
-LANE_KEYS = {pygame.K_d: 0, pygame.K_f: 1, pygame.K_j: 2, pygame.K_k: 3}
+LANE_LABELS = ("1", "2", "3", "4")
+LANE_KEYS = {pygame.K_1: 0, pygame.K_2: 1, pygame.K_3: 2, pygame.K_4: 3}
 BG_TOP = (8, 8, 22)
 BG_BOTTOM = (26, 12, 44)
 
