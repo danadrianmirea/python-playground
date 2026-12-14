@@ -5,6 +5,7 @@ Examples
   python3 twitchpick.py --demo
   python3 twitchpick.py
   python3 twitchpick.py --hide "League of Legends" --hide "Just Chatting"
+  python3 twitchpick.py --hide-streamer somechannel
   python3 twitchpick.py --browse --lang en --min 5 --max 50
   python3 twitchpick.py --game "Celeste" --max 30
   python3 twitchpick.py --unhide "Just Chatting"
@@ -21,15 +22,18 @@ Setup
 Storage
   The session file contains unencrypted OAuth tokens in a private directory
   under XDG_CONFIG_HOME (default ~/.config/twitchpick, file permissions 0600).
+  Saved category and streamer exclusions live in exclusions.json there.
   --forget removes the local session. To revoke access, disconnect the app at
-  https://www.twitch.tv/settings/connections. Hidden categories are local.
+  https://www.twitch.tv/settings/connections. Saved exclusions are local.
 
 How results work
   Twitch returns popular channels first. The picker scans pages, filters
   locally and sorts results by descending viewer count. Use the arrow
   keys to highlight a channel and Enter to launch it in the background;
-  press n for next results, p for previous results, or q to quit. For
-  faster discovery, narrow the search by language or game.
+  press n for next results, p for previous results, or q to quit. Press s
+  to hide the selected streamer or c to hide their category. Saved
+  exclusions are reloaded on every run. For faster discovery, narrow the
+  search by language or game.
   The live directory changes during a scan, so some streams may be missed.
 """
 import argparse
@@ -52,7 +56,8 @@ except ImportError:
     curses = None
 
 HOME = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "twitchpick"
-SESSION, HIDDEN = HOME / "session.json", HOME / "hidden.json"
+SESSION, EXCLUDES = HOME / "session.json", HOME / "exclusions.json"
+LEGACY_HIDDEN = HOME / "hidden.json"
 AUTH = "https://id.twitch.tv/oauth2/"
 HELIX = "https://api.twitch.tv/helix/"
 SCOPE = "user:read:follows"
@@ -77,6 +82,33 @@ def save(path, data):
     with tempfile.NamedTemporaryFile("w", dir=HOME, delete=False) as f:
         json.dump(data, f, indent=2)
     os.replace(f.name, path)
+
+
+def load_exclusions():
+    data = load(EXCLUDES, None)
+    if data is None:
+        data = {"categories": load(LEGACY_HIDDEN, []), "streamers": []}
+    if not isinstance(data, dict):
+        raise RuntimeError(f"Expected a JSON object in {EXCLUDES}")
+
+    def names(values):
+        if not isinstance(values, list):
+            raise RuntimeError(f"Expected a list of names in {EXCLUDES}")
+        result = {}
+        for value in values:
+            name = clean(value)
+            if name:
+                result[name.casefold()] = name
+        return result
+
+    return names(data.get("categories", [])), names(data.get("streamers", []))
+
+
+def save_exclusions(categories, streamers):
+    save(EXCLUDES, {
+        "categories": sorted(categories.values()),
+        "streamers": sorted(streamers.values()),
+    })
 
 
 class TwitchError(RuntimeError):
@@ -222,16 +254,18 @@ def demo():
            for u, v, g, t in data], False
 
 
-def matches(row, args, hidden):
+def matches(row, args, hidden, streamers):
     game = clean(row["game_name"]).casefold()
+    login = row["user_login"]
     return (args.low <= row["viewer_count"] <= args.high
             and game not in hidden
+            and login.casefold() not in streamers
             and (not args.lang or row["language"].lower() == args.lang)
             and (not args.demo or not args.game or game == args.game.casefold())
-            and re.fullmatch(r"[A-Za-z0-9_]+", row["user_login"]))
+            and re.fullmatch(r"[A-Za-z0-9_]+", login))
 
 
-def batches(source, args, hidden):
+def batches(source, args, hidden, streamers):
     seen = set()
     found = []
     scanned = 0
@@ -239,7 +273,7 @@ def batches(source, args, hidden):
         scanned += 1
         for row in rows:
             user = row["user_login"]
-            if user not in seen and matches(row, args, hidden):
+            if user not in seen and matches(row, args, hidden, streamers):
                 seen.add(user)
                 found.append(row)
         if sys.stderr.isatty() and rows and not args.demo:
@@ -300,7 +334,7 @@ def _colors():
     return curses.A_REVERSE | curses.A_BOLD, curses.A_BOLD, curses.A_NORMAL, curses.A_BOLD
 
 
-def _show_curses(rows, has_next, args, offset=0, can_prev=False):
+def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers):
     def run(stdscr):
         stdscr.keypad(True)
         try:
@@ -337,12 +371,18 @@ def _show_curses(rows, has_next, args, offset=0, can_prev=False):
                         _put(stdscr, 2 + i, 0, " " * (cols - 1), sel_attr)
                     _put(stdscr, 2 + i, 0, marker + line, sel_attr if idx == sel else 0)
             else:
-                text = "No matches here — press n for next." if has_next else "No matching live channels."
+                if has_next:
+                    text = "No matches here — press n for next."
+                elif can_prev:
+                    text = "No matches here — press p for prev."
+                else:
+                    text = "No matching live channels."
                 _put(stdscr, 2 + max(0, view_h // 2 - 1), max(1, (cols - len(text)) // 2), text)
             if height >= 3:
                 status_attr = message_attr if message else curses.A_DIM
                 _put(stdscr, height - 2, 0, " " * (cols - 1))
-                _put(stdscr, height - 2, 1, message or " ", status_attr)
+                _put(stdscr, height - 2, 1,
+                     message or "s exclude streamer  •  c exclude category", status_attr)
             hint = "↑/↓ select  •  Enter play"
             if can_prev:
                 hint += "  •  p prev"
@@ -377,6 +417,32 @@ def _show_curses(rows, has_next, args, offset=0, can_prev=False):
             elif key == ord("p"):
                 if can_prev:
                     return "prev"
+            elif key == ord("s") and rows:
+                login = clean(rows[sel]["user_login"])
+                name = login.casefold()
+                streamers[name] = login
+                try:
+                    save_exclusions(categories, streamers)
+                except (OSError, RuntimeError) as err:
+                    streamers.pop(name, None)
+                    message, message_attr = "Could not save exclusions: " + clean(err), err_attr
+                else:
+                    rows[:] = [row for row in rows if row["user_login"].casefold() != name]
+                    sel = min(sel, max(0, len(rows) - 1))
+                    message, message_attr = "Excluded streamer • " + login, ok_attr
+            elif key == ord("c") and rows:
+                category = clean(rows[sel]["game_name"])
+                name = category.casefold()
+                categories[name] = category
+                try:
+                    save_exclusions(categories, streamers)
+                except (OSError, RuntimeError) as err:
+                    categories.pop(name, None)
+                    message, message_attr = "Could not save exclusions: " + clean(err), err_attr
+                else:
+                    rows[:] = [row for row in rows if clean(row["game_name"]).casefold() != name]
+                    sel = min(sel, max(0, len(rows) - 1))
+                    message, message_attr = "Excluded category • " + category, ok_attr
             elif key in (ord("q"), 27):
                 return "quit"
 
@@ -425,10 +491,10 @@ def _show_plain(rows, has_next, args, offset=0, can_prev=False):
                 print(message)
 
 
-def show(rows, has_next, args, offset=0, can_prev=False):
+def show(rows, has_next, args, offset, can_prev, categories, streamers):
     if curses is not None and sys.stdin.isatty() and sys.stdout.isatty():
         try:
-            return _show_curses(rows, has_next, args, offset, can_prev)
+            return _show_curses(rows, has_next, args, offset, can_prev, categories, streamers)
         except curses.error:
             pass
     return _show_plain(rows, has_next, args, offset, can_prev)
@@ -442,8 +508,10 @@ def main():
     parser.add_argument("-mi", "--min", dest="low", type=int, default=0, help="minimum live viewers, inclusive")
     parser.add_argument("-ma", "--max", dest="high", type=int, default=sys.maxsize, help="maximum live viewers, inclusive")
     parser.add_argument("-e", "--exclude", action="append", default=[], metavar="GAME", help="exclude for this run, repeatable")
-    parser.add_argument("-hi", "--hide", action="append", default=[], metavar="GAME", help="remember a hidden game and exit")
-    parser.add_argument("-u", "--unhide", action="append", default=[], metavar="GAME", help="remove a hidden game and exit")
+    parser.add_argument("-hi", "--hide", action="append", default=[], metavar="GAME", help="remember a hidden category and exit")
+    parser.add_argument("-hs", "--hide-streamer", action="append", default=[], metavar="STREAMER", help="remember a hidden streamer and exit")
+    parser.add_argument("-u", "--unhide", action="append", default=[], metavar="GAME", help="remove a hidden category and exit")
+    parser.add_argument("-us", "--unhide-streamer", action="append", default=[], metavar="STREAMER", help="remove a hidden streamer and exit")
     parser.add_argument("-hd", "--hidden", action="store_true", help="show saved exclusions and exit")
     parser.add_argument("-p", "--pages", type=int, default=125, help="pause after this many API pages to ask before continuing")
     parser.add_argument("-ls", "--list", action="store_true", help="print the first results and exit")
@@ -457,26 +525,37 @@ def main():
         SESSION.unlink(missing_ok=True)
         print("Local session cleared. To revoke access, visit https://www.twitch.tv/settings/connections")
         return
-    hidden = {clean(g).casefold(): clean(g) for g in load(HIDDEN, [])}
-    if args.hide or args.unhide or args.hidden:
-        hidden.update({clean(g).casefold(): clean(g) for g in args.hide})
+    hidden, streamers = load_exclusions()
+    if args.hide or args.unhide or args.hidden or args.hide_streamer or args.unhide_streamer:
+        for game in args.hide:
+            hidden[clean(game).casefold()] = clean(game)
         for game in args.unhide:
             hidden.pop(clean(game).casefold(), None)
-        if args.hide or args.unhide:
-            save(HIDDEN, sorted(hidden.values()))
-        print("Hidden games •", ", ".join(sorted(hidden.values())) or "none")
+        for login in args.hide_streamer:
+            login = clean(login).lstrip("@")
+            if login:
+                streamers[login.casefold()] = login
+        for login in args.unhide_streamer:
+            streamers.pop(clean(login).lstrip("@").casefold(), None)
+        if args.hide or args.unhide or args.hide_streamer or args.unhide_streamer:
+            save_exclusions(hidden, streamers)
+        print("Excluded categories •", ", ".join(sorted(hidden.values())) or "none")
+        print("Excluded streamers •", ", ".join(sorted(streamers.values())) or "none")
         return
-    hidden.update({clean(g).casefold(): clean(g) for g in args.exclude})
+    for game in args.exclude:
+        hidden[clean(game).casefold()] = clean(game)
     if args.game and clean(args.game).casefold() in hidden:
-        parser.error("This game is hidden. Remove --exclude or run --unhide first.")
+        parser.error("This category is excluded. Remove --exclude or run --unhide first.")
     if args.demo:
         print("Offline preview • fictional channels", file=sys.stderr)
     if not args.list:
         print("Live follows" if not args.browse else "Browse Twitch", " •  most viewers first")
         if hidden:
-            print("Hidden games •", ", ".join(sorted(hidden.values())))
+            print("Excluded categories •", ", ".join(sorted(hidden.values())))
+        if streamers:
+            print("Excluded streamers •", ", ".join(sorted(streamers.values())))
     source = demo() if args.demo else pages(Twitch(), args)
-    stream = batches(source, args, hidden)
+    stream = batches(source, args, hidden, streamers)
     if args.list:
         for rows, more in stream:
             for row in rows:
@@ -492,11 +571,15 @@ def main():
                 history.append(next(stream))
             except StopIteration:
                 return
+        for pos, (batch_rows, batch_more) in enumerate(history):
+            kept = [row for row in batch_rows if matches(row, args, hidden, streamers)]
+            if len(kept) != len(batch_rows):
+                history[pos] = (kept, batch_more)
         rows, more = history[index]
         can_prev = index > 0
         has_next = more or index + 1 < len(history)
         offset = sum(len(batch[0]) for batch in history[:index])
-        action = show(rows, has_next, args, offset, can_prev)
+        action = show(rows, has_next, args, offset, can_prev, hidden, streamers)
         if action == "quit":
             return
         if action == "next":
