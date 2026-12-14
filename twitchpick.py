@@ -31,7 +31,8 @@ How results work
   Twitch returns popular channels first. The picker scans pages, filters
   locally and sorts results by descending viewer count. Use the arrow
   keys to highlight a channel and Enter to launch it in the background;
-  press n for next results, p for previous results, or q to quit. Press s
+  press n for next results, p for previous results, r to refresh the
+  displayed streams and cached next results, or q to quit. Press s
   to hide the selected streamer or c to hide their category. Saved
   exclusions are reloaded on every run. For faster discovery, narrow the
   search by language or game.
@@ -219,7 +220,7 @@ class Twitch:
                 self.check(force=True)
 
 
-def pages(api, args):
+def make_query(api, args):
     query = {"first": 100}
     if args.game:
         games = api.get("games", {"name": args.game})["data"]
@@ -233,13 +234,22 @@ def pages(api, args):
     else:
         endpoint = "streams/followed"
         query["user_id"] = api.user_id
+    return endpoint, query
+
+
+def pages(api, args, endpoint=None, query=None, after=None):
+    if endpoint is None or query is None:
+        endpoint, query = make_query(api, args)
+    query = dict(query)
+    if after:
+        query["after"] = after
     seen = set()
     while True:
         response = api.get(endpoint, query)
         rows = response["data"]
         cursor = response.get("pagination", {}).get("cursor")
         more = bool(cursor and cursor not in seen and rows and rows[-1]["viewer_count"] >= args.low)
-        yield rows, more
+        yield rows, more, cursor if more else None
         if not more:
             return
         seen.add(cursor)
@@ -254,7 +264,7 @@ def demo():
             ("teakeys", 5, "Music", "Piano requests"),
             ("duskroads", 2, "Celeste", "Speedrun practice")]
     yield [dict(user_login=u, game_name=g, viewer_count=v, language="en", title=t)
-           for u, v, g, t in data], False
+           for u, v, g, t in data], False, None
 
 
 def matches(row, args, hidden, streamers):
@@ -268,15 +278,16 @@ def matches(row, args, hidden, streamers):
             and re.fullmatch(r"[A-Za-z0-9_]+", login))
 
 
-def batches(source, args, hidden, streamers, quiet=None):
+def batches(source, args, hidden, streamers, quiet=None, start_after=None):
     seen = set()
     found = []
     scanned = 0
+    start = start_after
 
     def progress():
         return sys.stderr.isatty() and not args.demo and not (quiet and quiet.is_set())
 
-    for rows, more in source:
+    for rows, more, cursor in source:
         scanned += 1
         for row in rows:
             user = row["user_login"]
@@ -289,8 +300,10 @@ def batches(source, args, hidden, streamers, quiet=None):
         if not more or len(found) >= 100 or scanned % args.pages == 0:
             if progress():
                 print(file=sys.stderr)
-            yield sorted(found, key=lambda x: (-x["viewer_count"], x["user_login"])), more
+            yield (sorted(found, key=lambda x: (-x["viewer_count"], x["user_login"])), more,
+                   start, cursor if more else None)
             found = []
+            start = cursor
 
 
 class Prefetcher:
@@ -299,17 +312,23 @@ class Prefetcher:
         self.items = []
         self.error = None
         self.finished = False
+        self.cancelled = False
         self.wanted = 0
         self.cond = threading.Condition()
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
+    def cancel(self):
+        with self.cond:
+            self.cancelled = True
+            self.cond.notify_all()
+
     def _run(self):
         while True:
             with self.cond:
-                while not self.finished and len(self.items) > self.wanted:
+                while not self.finished and not self.cancelled and len(self.items) > self.wanted:
                     self.cond.wait()
-                if self.finished:
+                if self.finished or self.cancelled:
                     return
             try:
                 item = next(self.stream)
@@ -324,6 +343,8 @@ class Prefetcher:
                     self.cond.notify_all()
                 return
             with self.cond:
+                if self.cancelled:
+                    return
                 self.items.append(item)
                 self.cond.notify_all()
 
@@ -395,8 +416,9 @@ def _colors():
     return curses.A_REVERSE | curses.A_BOLD, curses.A_BOLD, curses.A_NORMAL, curses.A_BOLD
 
 
-def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers):
+def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers, notice="", on_refresh=None):
     def run(stdscr):
+        nonlocal rows, has_next
         stdscr.keypad(True)
         try:
             curses.curs_set(0)
@@ -404,7 +426,9 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers):
             pass
         sel_attr, head_attr, ok_attr, err_attr = _colors()
         sel, top = 0, 0
-        message, message_attr = "", ok_attr
+        message, message_attr = notice, err_attr if notice else ok_attr
+        refresh_thread = None
+        refresh_outcome = None
         while True:
             height, cols = stdscr.getmaxyx()
             view_h = max(1, height - 4)
@@ -440,21 +464,40 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers):
                     text = "No matching live channels."
                 _put(stdscr, 2 + max(0, view_h // 2 - 1), max(1, (cols - len(text)) // 2), text)
             if height >= 3:
-                status_attr = message_attr if message else curses.A_DIM
-                status = "s exclude streamer  •  c exclude category" if args.browse else ""
+                if refresh_thread is not None:
+                    status, status_attr = "Refreshing…", ok_attr
+                else:
+                    status_attr = message_attr if message else curses.A_DIM
+                    status = message or ("s exclude streamer  •  c exclude category" if args.browse else "")
                 _put(stdscr, height - 2, 0, " " * (cols - 1))
-                _put(stdscr, height - 2, 1, message or status, status_attr)
+                _put(stdscr, height - 2, 1, status, status_attr)
             hint = "↑/↓ select  •  Enter play"
             if can_prev:
                 hint += "  •  p prev"
             if has_next:
                 hint += "  •  n next"
+            hint += "  •  r refresh"
             hint += "  •  q quit"
             _put(stdscr, height - 1, 0, " " * (cols - 1), head_attr)
             _put(stdscr, height - 1, 1, hint, head_attr)
             stdscr.refresh()
 
+            stdscr.timeout(100 if refresh_thread is not None else -1)
             key = stdscr.getch()
+            if refresh_thread is not None:
+                if refresh_thread.is_alive():
+                    continue
+                refresh_thread.join()
+                refresh_thread = None
+                if "error" in refresh_outcome:
+                    message, message_attr = "Refresh failed • " + refresh_outcome["error"], err_attr
+                else:
+                    rows, has_next = refresh_outcome["value"]
+                    sel = min(sel, max(0, len(rows) - 1))
+                    message, message_attr = "Refreshed", ok_attr
+                continue
+            if key == -1:
+                continue
             message, message_attr = "", ok_attr
             if key in (curses.KEY_UP, ord("k")):
                 if rows:
@@ -478,6 +521,19 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers):
             elif key == ord("p"):
                 if can_prev:
                     return "prev"
+            elif key == ord("r"):
+                if on_refresh is None:
+                    return "refresh"
+                refresh_outcome = {}
+
+                def work(outcome=refresh_outcome):
+                    try:
+                        outcome["value"] = on_refresh()
+                    except Exception as err:
+                        outcome["error"] = clean(err)
+
+                refresh_thread = threading.Thread(target=work, daemon=True)
+                refresh_thread.start()
             elif key == ord("s") and rows and args.browse:
                 login = clean(rows[sel]["user_login"])
                 name = login.casefold()
@@ -510,7 +566,7 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers):
     return curses.wrapper(run)
 
 
-def _show_plain(rows, has_next, args, offset=0, can_prev=False):
+def _show_plain(rows, has_next, args, offset=0, can_prev=False, notice=""):
     cols = shutil.get_terminal_size((100, 25)).columns
     height = max(4, min(shutil.get_terminal_size().lines - 7, 25))
     start = 0
@@ -526,15 +582,21 @@ def _show_plain(rows, has_next, args, offset=0, can_prev=False):
             print("No matches here." if has_next or can_prev else "No matching live channels.")
             if not has_next and not can_prev:
                 return "quit"
+        if notice:
+            print("  " + notice)
+            notice = ""
         options = ["number to play"] if rows else []
         if start or can_prev:
             options.append("p prev")
         if start + height < len(rows) or has_next:
             options.append("n next")
+        options.append("r refresh")
         options.append("q quit")
         choice = input("  •  ".join(options) + " > ").strip().lower()
         if choice in ("q", "quit", ""):
             return "quit"
+        if choice == "r":
+            return "refresh"
         if choice == "n":
             if start + height < len(rows):
                 start += height
@@ -552,13 +614,14 @@ def _show_plain(rows, has_next, args, offset=0, can_prev=False):
                 print(message)
 
 
-def show(rows, has_next, args, offset, can_prev, categories, streamers):
+def show(rows, has_next, args, offset, can_prev, categories, streamers, notice="", on_refresh=None):
     if curses is not None and sys.stdin.isatty() and sys.stdout.isatty():
         try:
-            return _show_curses(rows, has_next, args, offset, can_prev, categories, streamers)
+            return _show_curses(rows, has_next, args, offset, can_prev, categories, streamers,
+                                notice, on_refresh)
         except curses.error:
             pass
-    return _show_plain(rows, has_next, args, offset, can_prev)
+    return _show_plain(rows, has_next, args, offset, can_prev, notice)
 
 
 def main():
@@ -618,45 +681,88 @@ def main():
             print("Excluded categories •", ", ".join(sorted(hidden.values())))
         if streamers:
             print("Excluded streamers •", ", ".join(sorted(streamers.values())))
-    source = demo() if args.demo else pages(Twitch(), args)
     quiet = threading.Event()
-    stream = batches(source, args, hidden, streamers, quiet)
+    if args.demo:
+        def new_stream(after=None):
+            return batches(demo(), args, hidden, streamers, quiet)
+    else:
+        api = Twitch()
+        endpoint, query = make_query(api, args)
+
+        def new_stream(after=None):
+            return batches(pages(api, args, endpoint, query, after), args, hidden, streamers,
+                           quiet, after)
+
+    stream = new_stream()
     if args.list:
-        for rows, more in stream:
+        for rows, more, _, _ in stream:
             for row in rows:
                 print(row["user_login"], row["viewer_count"], clean(row["game_name"]), clean(row["title"]), sep="\t")
             if more:
                 print("First results only. Run interactively to continue.", file=sys.stderr)
             return
     prefetch = Prefetcher(stream)
+    prefetch_base = 0
     history = []
     index = 0
+    notice = ""
+
+    def refresh_batch(batch_index):
+        nonlocal prefetch, prefetch_base
+        rows, more, start, after = history[batch_index]
+        fresh = Prefetcher(new_stream(start))
+        try:
+            item = fresh.get(0)
+        except BaseException:
+            fresh.cancel()
+            raise
+        if item is None:
+            fresh.cancel()
+            raise RuntimeError("no results")
+        fresh.cancel()
+        history[batch_index:] = [item]
+        rows, more, start, after = item
+        prefetch.cancel()
+        prefetch_base = batch_index + 1
+        prefetch = Prefetcher(new_stream(after)) if more and after else Prefetcher(iter(()))
+        return rows, more
+
     while True:
         if index >= len(history):
-            item = prefetch.get(index)
+            item = prefetch.get(index - prefetch_base)
             if item is None:
                 return
             history.append(item)
-        prefetch.want(index + 1)
-        for pos, (batch_rows, batch_more) in enumerate(history):
+        prefetch.want(index + 1 - prefetch_base)
+        for pos, (batch_rows, batch_more, batch_start, batch_after) in enumerate(history):
             kept = [row for row in batch_rows if matches(row, args, hidden, streamers)]
             if len(kept) != len(batch_rows):
-                history[pos] = (kept, batch_more)
-        rows, more = history[index]
+                history[pos] = (kept, batch_more, batch_start, batch_after)
+        rows, more, start, after = history[index]
         can_prev = index > 0
         has_next = more or index + 1 < len(history)
         offset = sum(len(batch[0]) for batch in history[:index])
         quiet.set()
         try:
-            action = show(rows, has_next, args, offset, can_prev, hidden, streamers)
+            action = show(rows, has_next, args, offset, can_prev, hidden, streamers,
+                          notice, lambda idx=index: refresh_batch(idx))
         finally:
             quiet.clear()
+        notice = ""
         if action == "quit":
             return
         if action == "next":
             index += 1
         elif action == "prev":
             index = max(0, index - 1)
+        elif action == "refresh":
+            quiet.set()
+            try:
+                refresh_batch(index)
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError) as err:
+                notice = "Refresh failed • " + clean(err)
+            finally:
+                quiet.clear()
 
 
 if __name__ == "__main__":
