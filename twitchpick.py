@@ -63,6 +63,7 @@ LEGACY_HIDDEN = HOME / "hidden.json"
 AUTH = "https://id.twitch.tv/oauth2/"
 HELIX = "https://api.twitch.tv/helix/"
 SCOPE = "user:read:follows"
+QUALITY = "720p60"  # use "1080p60" for best quality
 
 
 def clean(value):
@@ -349,11 +350,11 @@ class Prefetcher:
 def launch(row, args):
     url = "https://www.twitch.tv/" + row["user_login"]
     if args.demo:
-        return "Demo only • streamlink --player vlc " + url + " best", True
+        return f"Demo only • streamlink --player vlc {url} {QUALITY}", True
     if not all(shutil.which(exe) for exe in ("streamlink", "vlc")):
         return "Install streamlink and vlc on your PATH to play " + url, False
     try:
-        proc = subprocess.Popen(["streamlink", "--player", "vlc", url, "720p60"],
+        proc = subprocess.Popen(["streamlink", "--player", "vlc", url, QUALITY],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as err:
