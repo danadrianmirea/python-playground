@@ -45,6 +45,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -265,10 +266,14 @@ def matches(row, args, hidden, streamers):
             and re.fullmatch(r"[A-Za-z0-9_]+", login))
 
 
-def batches(source, args, hidden, streamers):
+def batches(source, args, hidden, streamers, quiet=None):
     seen = set()
     found = []
     scanned = 0
+
+    def progress():
+        return sys.stderr.isatty() and not args.demo and not (quiet and quiet.is_set())
+
     for rows, more in source:
         scanned += 1
         for row in rows:
@@ -276,14 +281,68 @@ def batches(source, args, hidden, streamers):
             if user not in seen and matches(row, args, hidden, streamers):
                 seen.add(user)
                 found.append(row)
-        if sys.stderr.isatty() and rows and not args.demo:
+        if progress() and rows:
             print(f"\rPage {scanned}  •  reached {rows[-1]['viewer_count']} viewers  •  {len(found)} matches   ",
                   end="", file=sys.stderr, flush=True)
-        if not more or len(found) >= 100 or scanned % args.pages == 0:
-            if sys.stderr.isatty() and not args.demo:
+        if not more or len(found) >= 500 or scanned % args.pages == 0:
+            if progress():
                 print(file=sys.stderr)
             yield sorted(found, key=lambda x: (-x["viewer_count"], x["user_login"])), more
             found = []
+
+
+class Prefetcher:
+    def __init__(self, stream):
+        self.stream = iter(stream)
+        self.items = []
+        self.error = None
+        self.finished = False
+        self.wanted = 0
+        self.cond = threading.Condition()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        while True:
+            with self.cond:
+                while not self.finished and len(self.items) > self.wanted:
+                    self.cond.wait()
+                if self.finished:
+                    return
+            try:
+                item = next(self.stream)
+            except StopIteration:
+                with self.cond:
+                    self.finished = True
+                    self.cond.notify_all()
+                return
+            except BaseException as err:
+                with self.cond:
+                    self.error = err
+                    self.cond.notify_all()
+                return
+            with self.cond:
+                self.items.append(item)
+                self.cond.notify_all()
+
+    def want(self, index):
+        with self.cond:
+            if index > self.wanted:
+                self.wanted = index
+                self.cond.notify_all()
+
+    def get(self, index):
+        with self.cond:
+            if index > self.wanted:
+                self.wanted = index
+                self.cond.notify_all()
+            while len(self.items) <= index and self.error is None and not self.finished:
+                self.cond.wait()
+            if index < len(self.items):
+                return self.items[index]
+            if self.error is not None:
+                raise self.error
+            return None
 
 
 def launch(row, args):
@@ -555,7 +614,8 @@ def main():
         if streamers:
             print("Excluded streamers •", ", ".join(sorted(streamers.values())))
     source = demo() if args.demo else pages(Twitch(), args)
-    stream = batches(source, args, hidden, streamers)
+    quiet = threading.Event()
+    stream = batches(source, args, hidden, streamers, quiet)
     if args.list:
         for rows, more in stream:
             for row in rows:
@@ -563,14 +623,16 @@ def main():
             if more:
                 print("First results only. Run interactively to continue.", file=sys.stderr)
             return
+    prefetch = Prefetcher(stream)
     history = []
     index = 0
     while True:
         if index >= len(history):
-            try:
-                history.append(next(stream))
-            except StopIteration:
+            item = prefetch.get(index)
+            if item is None:
                 return
+            history.append(item)
+        prefetch.want(index + 1)
         for pos, (batch_rows, batch_more) in enumerate(history):
             kept = [row for row in batch_rows if matches(row, args, hidden, streamers)]
             if len(kept) != len(batch_rows):
@@ -579,7 +641,11 @@ def main():
         can_prev = index > 0
         has_next = more or index + 1 < len(history)
         offset = sum(len(batch[0]) for batch in history[:index])
-        action = show(rows, has_next, args, offset, can_prev, hidden, streamers)
+        quiet.set()
+        try:
+            action = show(rows, has_next, args, offset, can_prev, hidden, streamers)
+        finally:
+            quiet.clear()
         if action == "quit":
             return
         if action == "next":
