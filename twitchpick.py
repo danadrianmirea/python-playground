@@ -286,7 +286,7 @@ def batches(source, args, hidden, streamers, quiet=None):
         if progress() and rows:
             print(f"\rPage {scanned}  •  reached {rows[-1]['viewer_count']} viewers  •  {len(found)} matches   ",
                   end="", file=sys.stderr, flush=True)
-        if not more or len(found) >= 500 or scanned % args.pages == 0:
+        if not more or len(found) >= 100 or scanned % args.pages == 0:
             if progress():
                 print(file=sys.stderr)
             yield sorted(found, key=lambda x: (-x["viewer_count"], x["user_login"])), more
