@@ -288,7 +288,13 @@ def show(rows, more, args):
             elif not all(shutil.which(exe) for exe in ("streamlink", "vlc")):
                 print("Install streamlink and vlc on your PATH to play", url)
             else:
-                subprocess.run(["streamlink", "--player", "vlc", url, "720p60"], check=False)
+                try:
+                    proc = subprocess.Popen(["streamlink", "--player", "vlc", url, "720p60"],
+                                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL, start_new_session=True)
+                    print(f"Launched in background (pid {proc.pid}) • {url}")
+                except OSError as err:
+                    print("Could not launch streamlink:", clean(err))
 
 
 def main():
