@@ -26,7 +26,7 @@ Storage
 
 How results work
   Twitch returns popular channels first. The picker scans pages, filters
-  locally and sorts each batch by ascending viewer count. Use the arrow
+  locally and sorts each batch by descending viewer count. Use the arrow
   keys to highlight a channel and Enter to launch it in the background;
   press n for the next batch or q to quit. For faster discovery, narrow
   the search by language or game.
@@ -248,7 +248,7 @@ def batches(source, args, hidden):
         if not more or len(found) >= 100 or scanned % args.pages == 0:
             if sys.stderr.isatty() and not args.demo:
                 print(file=sys.stderr)
-            yield sorted(found, key=lambda x: (x["viewer_count"], x["user_login"])), more
+            yield sorted(found, key=lambda x: (-x["viewer_count"], x["user_login"])), more
             found = []
 
 
@@ -314,7 +314,7 @@ def _show_curses(rows, more, args):
             height, cols = stdscr.getmaxyx()
             view_h = max(1, height - 4)
             stdscr.erase()
-            title = ("Live follows" if not args.browse else "Browse Twitch") + "  •  fewest viewers first"
+            title = ("Live follows" if not args.browse else "Browse Twitch") + "  •  most viewers first"
             _put(stdscr, 0, 1, title, head_attr)
             _put(stdscr, 1, 0, "    # VIEWERS   CHANNEL              GAME                    TITLE", curses.A_BOLD)
             if rows:
@@ -467,7 +467,7 @@ def main():
     if args.demo:
         print("Offline preview • fictional channels", file=sys.stderr)
     if not args.list:
-        print("Live follows" if not args.browse else "Browse Twitch", " •  fewest viewers first in this batch")
+        print("Live follows" if not args.browse else "Browse Twitch", " •  most viewers first in this batch")
         if hidden:
             print("Hidden games •", ", ".join(sorted(hidden.values())))
     source = demo() if args.demo else pages(Twitch(), args)
