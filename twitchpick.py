@@ -354,6 +354,10 @@ class Prefetcher:
                 self.wanted = index
                 self.cond.notify_all()
 
+    def ready(self, index):
+        with self.cond:
+            return index < len(self.items) or self.finished or self.error is not None
+
     def get(self, index):
         with self.cond:
             if index > self.wanted:
@@ -416,9 +420,10 @@ def _colors():
     return curses.A_REVERSE | curses.A_BOLD, curses.A_BOLD, curses.A_NORMAL, curses.A_BOLD
 
 
-def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers, notice="", on_refresh=None):
+def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers,
+                 notice="", on_refresh=None, on_navigate=None, can_navigate=None):
     def run(stdscr):
-        nonlocal rows, has_next
+        nonlocal rows, has_next, offset, can_prev
         stdscr.keypad(True)
         try:
             curses.curs_set(0)
@@ -427,8 +432,33 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers, 
         sel_attr, head_attr, ok_attr, err_attr = _colors()
         sel, top = 0, 0
         message, message_attr = notice, err_attr if notice else ok_attr
-        refresh_thread = None
-        refresh_outcome = None
+        pending_thread = None
+        pending_outcome = None
+        pending_status = ""
+        pending_done = ""
+        pending_error = ""
+
+        def start_job(status, done, error_prefix, callback):
+            nonlocal pending_thread, pending_outcome, pending_status, pending_done, pending_error
+            pending_outcome = {}
+            pending_status = status
+            pending_done = done
+            pending_error = error_prefix
+
+            def work(outcome=pending_outcome, func=callback):
+                try:
+                    outcome["value"] = func()
+                except Exception as err:
+                    outcome["error"] = clean(err)
+
+            pending_thread = threading.Thread(target=work, daemon=True)
+            pending_thread.start()
+
+        def apply_state(state):
+            nonlocal rows, has_next, offset, can_prev, sel
+            rows, has_next, offset, can_prev = state
+            sel = min(sel, max(0, len(rows) - 1))
+
         while True:
             height, cols = stdscr.getmaxyx()
             view_h = max(1, height - 4)
@@ -464,8 +494,8 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers, 
                     text = "No matching live channels."
                 _put(stdscr, 2 + max(0, view_h // 2 - 1), max(1, (cols - len(text)) // 2), text)
             if height >= 3:
-                if refresh_thread is not None:
-                    status, status_attr = "Refreshing…", ok_attr
+                if pending_thread is not None:
+                    status, status_attr = pending_status, ok_attr
                 else:
                     status_attr = message_attr if message else curses.A_DIM
                     status = message or ("s exclude streamer  •  c exclude category" if args.browse else "")
@@ -482,19 +512,18 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers, 
             _put(stdscr, height - 1, 1, hint, head_attr)
             stdscr.refresh()
 
-            stdscr.timeout(100 if refresh_thread is not None else -1)
+            stdscr.timeout(100 if pending_thread is not None else -1)
             key = stdscr.getch()
-            if refresh_thread is not None:
-                if refresh_thread.is_alive():
+            if pending_thread is not None:
+                if pending_thread.is_alive():
                     continue
-                refresh_thread.join()
-                refresh_thread = None
-                if "error" in refresh_outcome:
-                    message, message_attr = "Refresh failed • " + refresh_outcome["error"], err_attr
+                pending_thread.join()
+                pending_thread = None
+                if "error" in pending_outcome:
+                    message, message_attr = pending_error + pending_outcome["error"], err_attr
                 else:
-                    rows, has_next = refresh_outcome["value"]
-                    sel = min(sel, max(0, len(rows) - 1))
-                    message, message_attr = "Refreshed", ok_attr
+                    apply_state(pending_outcome["value"])
+                    message, message_attr = pending_done, ok_attr
                 continue
             if key == -1:
                 continue
@@ -517,23 +546,32 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers, 
                     message_attr = ok_attr if ok else err_attr
             elif key == ord("n"):
                 if has_next:
-                    return "next"
+                    if on_navigate is None:
+                        return "next"
+                    if can_navigate is not None and can_navigate("next"):
+                        try:
+                            apply_state(on_navigate("next"))
+                        except Exception as err:
+                            message, message_attr = "Could not load next page • " + clean(err), err_attr
+                    else:
+                        start_job("Loading…", "", "Could not load next page • ",
+                                  lambda: on_navigate("next"))
             elif key == ord("p"):
                 if can_prev:
-                    return "prev"
+                    if on_navigate is None:
+                        return "prev"
+                    if can_navigate is not None and can_navigate("prev"):
+                        try:
+                            apply_state(on_navigate("prev"))
+                        except Exception as err:
+                            message, message_attr = "Could not load prev page • " + clean(err), err_attr
+                    else:
+                        start_job("Loading…", "", "Could not load prev page • ",
+                                  lambda: on_navigate("prev"))
             elif key == ord("r"):
                 if on_refresh is None:
                     return "refresh"
-                refresh_outcome = {}
-
-                def work(outcome=refresh_outcome):
-                    try:
-                        outcome["value"] = on_refresh()
-                    except Exception as err:
-                        outcome["error"] = clean(err)
-
-                refresh_thread = threading.Thread(target=work, daemon=True)
-                refresh_thread.start()
+                start_job("Refreshing…", "Refreshed", "Refresh failed • ", on_refresh)
             elif key == ord("s") and rows and args.browse:
                 login = clean(rows[sel]["user_login"])
                 name = login.casefold()
@@ -614,11 +652,12 @@ def _show_plain(rows, has_next, args, offset=0, can_prev=False, notice=""):
                 print(message)
 
 
-def show(rows, has_next, args, offset, can_prev, categories, streamers, notice="", on_refresh=None):
+def show(rows, has_next, args, offset, can_prev, categories, streamers,
+         notice="", on_refresh=None, on_navigate=None, can_navigate=None):
     if curses is not None and sys.stdin.isatty() and sys.stdout.isatty():
         try:
             return _show_curses(rows, has_next, args, offset, can_prev, categories, streamers,
-                                notice, on_refresh)
+                                notice, on_refresh, on_navigate, can_navigate)
         except curses.error:
             pass
     return _show_plain(rows, has_next, args, offset, can_prev, notice)
@@ -707,6 +746,26 @@ def main():
     index = 0
     notice = ""
 
+    def clean_history():
+        for pos, (batch_rows, batch_more, batch_start, batch_after) in enumerate(history):
+            kept = [row for row in batch_rows if matches(row, args, hidden, streamers)]
+            if len(kept) != len(batch_rows):
+                history[pos] = (kept, batch_more, batch_start, batch_after)
+
+    def view_state():
+        if index >= len(history):
+            item = prefetch.get(index - prefetch_base)
+            if item is None:
+                return None
+            history.append(item)
+        prefetch.want(index + 1 - prefetch_base)
+        clean_history()
+        rows, more, start, after = history[index]
+        can_prev = index > 0
+        has_next = more or index + 1 < len(history)
+        offset = sum(len(batch[0]) for batch in history[:index])
+        return rows, has_next, offset, can_prev
+
     def refresh_batch(batch_index):
         nonlocal prefetch, prefetch_base
         rows, more, start, after = history[batch_index]
@@ -725,27 +784,39 @@ def main():
         prefetch.cancel()
         prefetch_base = batch_index + 1
         prefetch = Prefetcher(new_stream(after)) if more and after else Prefetcher(iter(()))
-        return rows, more
+        offset = sum(len(batch[0]) for batch in history[:batch_index])
+        return rows, more, offset, batch_index > 0
+
+    def navigate(direction):
+        nonlocal index
+        old = index
+        index = old + (1 if direction == "next" else -1)
+        try:
+            state = view_state()
+        except BaseException:
+            index = old
+            raise
+        if state is None:
+            index = old
+            return view_state()
+        return state
+
+    def can_navigate(direction):
+        target = index + (1 if direction == "next" else -1)
+        if target < 0:
+            return False
+        return target < len(history) or prefetch.ready(target - prefetch_base)
 
     while True:
-        if index >= len(history):
-            item = prefetch.get(index - prefetch_base)
-            if item is None:
-                return
-            history.append(item)
-        prefetch.want(index + 1 - prefetch_base)
-        for pos, (batch_rows, batch_more, batch_start, batch_after) in enumerate(history):
-            kept = [row for row in batch_rows if matches(row, args, hidden, streamers)]
-            if len(kept) != len(batch_rows):
-                history[pos] = (kept, batch_more, batch_start, batch_after)
-        rows, more, start, after = history[index]
-        can_prev = index > 0
-        has_next = more or index + 1 < len(history)
-        offset = sum(len(batch[0]) for batch in history[:index])
+        state = view_state()
+        if state is None:
+            return
+        rows, has_next, offset, can_prev = state
         quiet.set()
         try:
             action = show(rows, has_next, args, offset, can_prev, hidden, streamers,
-                          notice, lambda idx=index: refresh_batch(idx))
+                          notice, lambda: refresh_batch(index),
+                          navigate, can_navigate)
         finally:
             quiet.clear()
         notice = ""
