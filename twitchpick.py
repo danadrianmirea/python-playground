@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Browse live Twitch follows or discover channels. Python 3.9+, Linux.
+
+Examples
+  python3 twitchpick.py --demo
+  python3 twitchpick.py
+  python3 twitchpick.py --hide "League of Legends" --hide "Just Chatting"
+  python3 twitchpick.py --browse --lang en --min 5 --max 50
+  python3 twitchpick.py --game "Celeste" --max 30
+  python3 twitchpick.py --unhide "Just Chatting"
+
+Setup
+  Install Streamlink and vlc for playback. Browsing uses only Python.
+  Register your own Public client at https://dev.twitch.tv/console/apps
+  (Twitch requires 2FA). Use a unique name, a suitable category and
+  http://localhost:3000 for the redirect URL. Copy the Client ID from Manage.
+  Enter it at the prompt, then authorize on Twitch using the displayed code.
+  This program never needs your password, browser cookies or a client secret.
+  Only user:read:follows is requested. Playback is independent of this login.
+
+Storage
+  The session file contains unencrypted OAuth tokens in a private directory
+  under XDG_CONFIG_HOME (default ~/.config/twitchpick, file permissions 0600).
+  --forget removes the local session. To revoke access, disconnect the app at
+  https://www.twitch.tv/settings/connections. Hidden categories are local.
+
+How results work
+  Twitch returns popular channels first. The picker scans pages, filters
+  locally and sorts each batch by ascending viewer count. Press n to page
+  through the list or d to skip to the next batch. For faster discovery,
+  narrow the search by language or game.
+  The live directory changes during a scan, so some streams may be missed.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+HOME = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "twitchpick"
+SESSION, HIDDEN = HOME / "session.json", HOME / "hidden.json"
+AUTH = "https://id.twitch.tv/oauth2/"
+HELIX = "https://api.twitch.tv/helix/"
+SCOPE = "user:read:follows"
+
+
+def clean(value):
+    return " ".join("".join(c if c.isprintable() else " " for c in str(value)).split())
+
+
+def load(path, fallback):
+    if not path.exists():
+        return fallback
+    if path.is_symlink() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
+        raise RuntimeError(f"Check file owner and set private permissions (0600) on {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def save(path, data):
+    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if HOME.is_symlink() or HOME.stat().st_uid != os.getuid() or HOME.stat().st_mode & 0o077:
+        raise RuntimeError(f"Check directory owner and set private permissions (0700) on {HOME}")
+    with tempfile.NamedTemporaryFile("w", dir=HOME, delete=False) as f:
+        json.dump(data, f, indent=2)
+    os.replace(f.name, path)
+
+
+class TwitchError(RuntimeError):
+    def __init__(self, status, message):
+        self.status, self.message = status, message
+        super().__init__(f"Twitch HTTP {status} — {message}")
+
+
+def request(url, form=None, headers=None):
+    body = urlencode(form).encode() if form is not None else None
+    try:
+        with urlopen(Request(url, data=body, headers=headers or {}), timeout=20) as response:
+            return json.load(response)
+    except HTTPError as err:
+        try:
+            reason = clean(json.load(err).get("message", err.reason))
+        except (ValueError, AttributeError):
+            reason = clean(err.reason)
+        if err.code == 429:
+            reason = "Rate limited. Wait a minute before trying again."
+        raise TwitchError(err.code, reason) from None
+
+
+def authorize(client):
+    params = dict(client_id=client, scopes=SCOPE)
+    start = request(AUTH + "device", params)
+    code = clean(start["user_code"])
+    link = start.get("verification_uri", "")
+    if link.startswith("https://www.twitch.tv/activate?"):
+        print("Open", clean(link), "and confirm the code", code)
+    else:
+        print("Open https://www.twitch.tv/activate and enter", code)
+    print("Approve read access to follows only. Waiting for Twitch…", flush=True)
+    delay = max(1, int(start.get("interval", 5)))
+    deadline = time.monotonic() + start["expires_in"]
+    params.update(device_code=start["device_code"], grant_type="urn:ietf:params:oauth:grant-type:device_code")
+    while time.monotonic() + delay < deadline:
+        time.sleep(delay)
+        try:
+            return request(AUTH + "token", params)
+        except TwitchError as err:
+            if err.message == "slow_down":
+                delay += 5
+            elif err.message != "authorization_pending":
+                raise
+    raise RuntimeError("The code expired. Run again for a new code.")
+
+
+class Twitch:
+    def __init__(self):
+        session = load(SESSION, {})
+        self.client = session.get("client_id")
+        if not self.client:
+            print("One-time setup • https://dev.twitch.tv/console/apps")
+            print("Enable 2FA and register a Public app with a unique name.")
+            print("Use http://localhost:3000 for the redirect URL. Choose Manage for the Client ID.")
+            self.client = input("Public Client ID (never enter a secret or password) > ").strip()
+            if not re.fullmatch(r"[a-zA-Z0-9]{10,64}", self.client):
+                raise RuntimeError("Expected a Twitch Client ID.")
+        self.tokens = session
+        self.check()
+
+    def renew(self):
+        token = self.tokens.get("refresh_token")
+        result = None
+        if token:
+            try:
+                result = request(AUTH + "token", dict(client_id=self.client,
+                    grant_type="refresh_token", refresh_token=token))
+            except TwitchError as err:
+                if err.status not in (400, 401):
+                    raise
+        if not result:
+            result = authorize(self.client)
+        self.tokens = dict(client_id=self.client, access_token=result["access_token"],
+                           refresh_token=result["refresh_token"])
+        save(SESSION, self.tokens)
+
+    def check(self, force=False):
+        if force or not self.tokens.get("access_token"):
+            self.renew()
+        for attempt in range(2):
+            try:
+                me = request(AUTH + "validate", headers={"Authorization": "OAuth " + self.tokens["access_token"]})
+                break
+            except TwitchError as err:
+                if err.status != 401 or attempt:
+                    raise
+                self.renew()
+        if me["client_id"] != self.client or SCOPE not in (me.get("scopes") or []) or not me.get("user_id"):
+            raise RuntimeError("Unexpected account permissions. Run with --forget and sign in again.")
+        self.user_id = me["user_id"]
+        self.checked = time.monotonic()
+
+    def get(self, endpoint, query):
+        if time.monotonic() - self.checked >= 3500:
+            self.check()
+        for attempt in range(2):
+            try:
+                return request(HELIX + endpoint + "?" + urlencode(query), headers={
+                    "Client-Id": self.client, "Authorization": "Bearer " + self.tokens["access_token"]})
+            except TwitchError as err:
+                if err.status != 401 or attempt:
+                    raise
+                self.check(force=True)
+
+
+def pages(api, args):
+    query = {"first": 100}
+    if args.game:
+        games = api.get("games", {"name": args.game})["data"]
+        if not games:
+            raise RuntimeError("Game not found. Use its exact Twitch category name.")
+        query["game_id"] = games[0]["id"]
+    if args.browse:
+        endpoint = "streams"
+        if args.lang:
+            query["language"] = args.lang
+    else:
+        endpoint = "streams/followed"
+        query["user_id"] = api.user_id
+    seen = set()
+    while True:
+        response = api.get(endpoint, query)
+        rows = response["data"]
+        cursor = response.get("pagination", {}).get("cursor")
+        more = bool(cursor and cursor not in seen and rows and rows[-1]["viewer_count"] >= args.low)
+        yield rows, more
+        if not more:
+            return
+        seen.add(cursor)
+        query["after"] = cursor
+
+
+def demo():
+    data = [("firgrove", 946, "League of Legends", "Ranked climb"),
+            ("nightatlas", 48, "Just Chatting", "Talking about art"),
+            ("cloudcast", 29, "Celeste", "First playthrough"),
+            ("fernfields", 12, "Stardew Valley", "Year two on the farm"),
+            ("teakeys", 5, "Music", "Piano requests"),
+            ("duskroads", 2, "Celeste", "Speedrun practice")]
+    yield [dict(user_login=u, game_name=g, viewer_count=v, language="en", title=t)
+           for u, v, g, t in data], False
+
+
+def matches(row, args, hidden):
+    game = clean(row["game_name"]).casefold()
+    return (args.low <= row["viewer_count"] <= args.high
+            and game not in hidden
+            and (not args.lang or row["language"].lower() == args.lang)
+            and (not args.demo or not args.game or game == args.game.casefold())
+            and re.fullmatch(r"[A-Za-z0-9_]+", row["user_login"]))
+
+
+def batches(source, args, hidden):
+    seen = set()
+    found = []
+    scanned = 0
+    for rows, more in source:
+        scanned += 1
+        for row in rows:
+            user = row["user_login"]
+            if user not in seen and matches(row, args, hidden):
+                seen.add(user)
+                found.append(row)
+        if sys.stderr.isatty() and rows and not args.demo:
+            print(f"\rPage {scanned}  •  reached {rows[-1]['viewer_count']} viewers  •  {len(found)} matches   ",
+                  end="", file=sys.stderr, flush=True)
+        if not more or len(found) >= 100 or scanned % args.pages == 0:
+            if sys.stderr.isatty() and not args.demo:
+                print(file=sys.stderr)
+            yield sorted(found, key=lambda x: (x["viewer_count"], x["user_login"])), more
+            found = []
+
+
+def show(rows, more, args):
+    cols = shutil.get_terminal_size((100, 25)).columns
+    height = max(4, min(shutil.get_terminal_size().lines - 7, 25))
+    start = 0
+    while True:
+        subset = rows[start:start + height]
+        print("\n  # VIEWERS   CHANNEL              GAME                    TITLE")
+        for idx, row in enumerate(subset, 1):
+            line = (f"{idx:3} {row['viewer_count']:7}   {row['user_login']:<20.20} "
+                    f"{clean(row['game_name']):<23.23} {clean(row['title'])}")
+            print(line[:max(20, cols - 1)])
+        if not rows:
+            print("No matches in this batch." if more else "No matching live channels.")
+        options = ["number to play"] if rows else []
+        if start:
+            options.append("p previous")
+        if start + height < len(rows) or more:
+            options.append("n next")
+        elif not rows:
+            return False
+        if more and start + height < len(rows):
+            options.append("d next batch")
+        options.append("q quit")
+        choice = input("  •  ".join(options) + " > ").strip().lower()
+        if choice in ("q", "quit", ""):
+            return False
+        if choice == "d" and more:
+            return True
+        if choice == "n":
+            if start + height < len(rows):
+                start += height
+            elif more:
+                return True
+        elif choice == "p":
+            start = max(start - height, 0)
+        elif choice.isdecimal() and len(choice) <= 3 and 1 <= int(choice) <= len(subset):
+            url = "https://www.twitch.tv/" + subset[int(choice)-1]["user_login"]
+            if args.demo:
+                print("Demo only • streamlink --player vlc", url, "best")
+            elif not all(shutil.which(exe) for exe in ("streamlink", "vlc")):
+                print("Install streamlink and vlc on your PATH to play", url)
+            else:
+                subprocess.run(["streamlink", "--player", "vlc", url, "720p60"], check=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--browse", action="store_true", help="browse beyond your live follows")
+    parser.add_argument("--game", help="browse a single game (implies --browse)")
+    parser.add_argument("--lang", type=str.lower, help="language code such as en or ro")
+    parser.add_argument("--min", dest="low", type=int, default=0, help="minimum live viewers, inclusive")
+    parser.add_argument("--max", dest="high", type=int, default=sys.maxsize, help="maximum live viewers, inclusive")
+    parser.add_argument("--exclude", action="append", default=[], metavar="GAME", help="exclude for this run, repeatable")
+    parser.add_argument("--hide", action="append", default=[], metavar="GAME", help="remember a hidden game and exit")
+    parser.add_argument("--unhide", action="append", default=[], metavar="GAME", help="remove a hidden game and exit")
+    parser.add_argument("--hidden", action="store_true", help="show saved exclusions and exit")
+    parser.add_argument("--pages", type=int, default=125, help="pause after this many API pages to ask before continuing")
+    parser.add_argument("--list", action="store_true", help="print the first batch and exit")
+    parser.add_argument("--forget", action="store_true", help="delete the local session and exit")
+    parser.add_argument("--demo", action="store_true", help="try sample data offline without playback")
+    args = parser.parse_args()
+    args.browse = bool(args.browse or args.game)
+    if args.low < 0 or args.high < args.low or args.pages < 1:
+        parser.error("Use a nonnegative viewer range and a positive page limit.")
+    if args.forget:
+        SESSION.unlink(missing_ok=True)
+        print("Local session cleared. To revoke access, visit https://www.twitch.tv/settings/connections")
+        return
+    hidden = {clean(g).casefold(): clean(g) for g in load(HIDDEN, [])}
+    if args.hide or args.unhide or args.hidden:
+        hidden.update({clean(g).casefold(): clean(g) for g in args.hide})
+        for game in args.unhide:
+            hidden.pop(clean(game).casefold(), None)
+        if args.hide or args.unhide:
+            save(HIDDEN, sorted(hidden.values()))
+        print("Hidden games •", ", ".join(sorted(hidden.values())) or "none")
+        return
+    hidden.update({clean(g).casefold(): clean(g) for g in args.exclude})
+    if args.game and clean(args.game).casefold() in hidden:
+        parser.error("This game is hidden. Remove --exclude or run --unhide first.")
+    if args.demo:
+        print("Offline preview • fictional channels", file=sys.stderr)
+    if not args.list:
+        print("Live follows" if not args.browse else "Browse Twitch", " •  fewest viewers first in this batch")
+        if hidden:
+            print("Hidden games •", ", ".join(sorted(hidden.values())))
+    source = demo() if args.demo else pages(Twitch(), args)
+    for rows, more in batches(source, args, hidden):
+        if args.list:
+            for row in rows:
+                print(row["user_login"], row["viewer_count"], clean(row["game_name"]), clean(row["title"]), sep="\t")
+            if more:
+                print("First batch only. Run interactively to continue.", file=sys.stderr)
+            return
+        if not show(rows, more, args):
+            return
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        print()
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as err:
+        sys.exit("twitchpick • " + clean(err))
