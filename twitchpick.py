@@ -11,7 +11,7 @@ Examples
   python3 twitchpick.py --unhide "Just Chatting"
 
 Setup
-  Install Streamlink and vlc for playback. Browsing uses only Python.
+  Install Streamlink and mpv for playback. Browsing uses only Python.
   Register your own Public client at https://dev.twitch.tv/console/apps
   (Twitch requires 2FA). Use a unique name, a suitable category and
   http://localhost:3000 for the redirect URL. Copy the Client ID from Manage.
@@ -350,11 +350,11 @@ class Prefetcher:
 def launch(row, args):
     url = "https://www.twitch.tv/" + row["user_login"]
     if args.demo:
-        return f"Demo only • streamlink --player vlc {url} {args.quality}", True
-    if not all(shutil.which(exe) for exe in ("streamlink", "vlc")):
-        return "Install streamlink and vlc on your PATH to play " + url, False
+        return f"Demo only • streamlink --player mpv {url} {args.quality}", True
+    if not all(shutil.which(exe) for exe in ("streamlink", "mpv")):
+        return "Install streamlink and mpv on your PATH to play " + url, False
     try:
-        proc = subprocess.Popen(["streamlink", "--player", "vlc", url, args.quality],
+        proc = subprocess.Popen(["streamlink", "--player", "mpv", url, args.quality],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as err:
