@@ -26,10 +26,10 @@ Storage
 
 How results work
   Twitch returns popular channels first. The picker scans pages, filters
-  locally and sorts each batch by descending viewer count. Use the arrow
+  locally and sorts results by descending viewer count. Use the arrow
   keys to highlight a channel and Enter to launch it in the background;
-  press n for the next batch or q to quit. For faster discovery, narrow
-  the search by language or game.
+  press n for next results, p for previous results, or q to quit. For
+  faster discovery, narrow the search by language or game.
   The live directory changes during a scan, so some streams may be missed.
 """
 import argparse
@@ -300,7 +300,7 @@ def _colors():
     return curses.A_REVERSE | curses.A_BOLD, curses.A_BOLD, curses.A_NORMAL, curses.A_BOLD
 
 
-def _show_curses(rows, more, args):
+def _show_curses(rows, has_next, args, offset=0, can_prev=False):
     def run(stdscr):
         stdscr.keypad(True)
         try:
@@ -329,7 +329,7 @@ def _show_curses(rows, more, args):
                     if idx >= len(rows):
                         break
                     row = rows[idx]
-                    line = (f"{idx + 1:3} {row['viewer_count']:7}   {row['user_login']:<20.20} "
+                    line = (f"{idx + 1 + offset:3} {row['viewer_count']:7}   {row['user_login']:<20.20} "
                             f"{clean(row['game_name']):<23.23} {clean(row['title'])}")
                     line = line[:max(20, cols - 4)]
                     marker = "› " if idx == sel else "  "
@@ -337,15 +337,17 @@ def _show_curses(rows, more, args):
                         _put(stdscr, 2 + i, 0, " " * (cols - 1), sel_attr)
                     _put(stdscr, 2 + i, 0, marker + line, sel_attr if idx == sel else 0)
             else:
-                text = "No matches in this batch." if more else "No matching live channels."
+                text = "No matches here — press n for next." if has_next else "No matching live channels."
                 _put(stdscr, 2 + max(0, view_h // 2 - 1), max(1, (cols - len(text)) // 2), text)
             if height >= 3:
                 status_attr = message_attr if message else curses.A_DIM
                 _put(stdscr, height - 2, 0, " " * (cols - 1))
                 _put(stdscr, height - 2, 1, message or " ", status_attr)
             hint = "↑/↓ select  •  Enter play"
-            if more:
-                hint += "  •  n next batch"
+            if can_prev:
+                hint += "  •  p prev"
+            if has_next:
+                hint += "  •  n next"
             hint += "  •  q quit"
             _put(stdscr, height - 1, 0, " " * (cols - 1), head_attr)
             _put(stdscr, height - 1, 1, hint, head_attr)
@@ -370,63 +372,66 @@ def _show_curses(rows, more, args):
                     message, ok = launch(rows[sel], args)
                     message_attr = ok_attr if ok else err_attr
             elif key == ord("n"):
-                if more:
-                    return True
-                if not rows:
-                    return False
+                if has_next:
+                    return "next"
+            elif key == ord("p"):
+                if can_prev:
+                    return "prev"
             elif key in (ord("q"), 27):
-                return False
+                return "quit"
 
     return curses.wrapper(run)
 
 
-def _show_plain(rows, more, args):
+def _show_plain(rows, has_next, args, offset=0, can_prev=False):
     cols = shutil.get_terminal_size((100, 25)).columns
     height = max(4, min(shutil.get_terminal_size().lines - 7, 25))
     start = 0
     while True:
         subset = rows[start:start + height]
         print("\n  # VIEWERS   CHANNEL              GAME                    TITLE")
-        for idx, row in enumerate(subset, 1):
+        for local, row in enumerate(subset):
+            idx = offset + start + local + 1
             line = (f"{idx:3} {row['viewer_count']:7}   {row['user_login']:<20.20} "
                     f"{clean(row['game_name']):<23.23} {clean(row['title'])}")
             print(line[:max(20, cols - 1)])
         if not rows:
-            print("No matches in this batch." if more else "No matching live channels.")
+            print("No matches here." if has_next or can_prev else "No matching live channels.")
+            if not has_next and not can_prev:
+                return "quit"
         options = ["number to play"] if rows else []
-        if start:
-            options.append("p previous")
-        if start + height < len(rows) or more:
+        if start or can_prev:
+            options.append("p prev")
+        if start + height < len(rows) or has_next:
             options.append("n next")
-        elif not rows:
-            return False
-        if more and start + height < len(rows):
-            options.append("d next batch")
         options.append("q quit")
         choice = input("  •  ".join(options) + " > ").strip().lower()
         if choice in ("q", "quit", ""):
-            return False
-        if choice == "d" and more:
-            return True
+            return "quit"
         if choice == "n":
             if start + height < len(rows):
                 start += height
-            elif more:
-                return True
+            elif has_next:
+                return "next"
         elif choice == "p":
-            start = max(start - height, 0)
-        elif choice.isdecimal() and len(choice) <= 3 and 1 <= int(choice) <= len(subset):
-            message, _ = launch(subset[int(choice) - 1], args)
-            print(message)
+            if start:
+                start = max(start - height, 0)
+            elif can_prev:
+                return "prev"
+        elif choice.isdecimal() and len(choice) <= 4:
+            target = int(choice) - offset - start - 1
+            if 0 <= target < len(subset):
+                message, _ = launch(subset[target], args)
+                print(message)
 
 
-def show(rows, more, args):
+def show(rows, has_next, args, offset=0, can_prev=False):
     if curses is not None and sys.stdin.isatty() and sys.stdout.isatty():
         try:
-            return _show_curses(rows, more, args)
+            return _show_curses(rows, has_next, args, offset, can_prev)
         except curses.error:
             pass
-    return _show_plain(rows, more, args)
+    return _show_plain(rows, has_next, args, offset, can_prev)
 
 
 def main():
@@ -441,7 +446,7 @@ def main():
     parser.add_argument("--unhide", action="append", default=[], metavar="GAME", help="remove a hidden game and exit")
     parser.add_argument("--hidden", action="store_true", help="show saved exclusions and exit")
     parser.add_argument("--pages", type=int, default=125, help="pause after this many API pages to ask before continuing")
-    parser.add_argument("--list", action="store_true", help="print the first batch and exit")
+    parser.add_argument("--list", action="store_true", help="print the first results and exit")
     parser.add_argument("--forget", action="store_true", help="delete the local session and exit")
     parser.add_argument("--demo", action="store_true", help="try sample data offline without playback")
     args = parser.parse_args()
@@ -467,19 +472,37 @@ def main():
     if args.demo:
         print("Offline preview • fictional channels", file=sys.stderr)
     if not args.list:
-        print("Live follows" if not args.browse else "Browse Twitch", " •  most viewers first in this batch")
+        print("Live follows" if not args.browse else "Browse Twitch", " •  most viewers first")
         if hidden:
             print("Hidden games •", ", ".join(sorted(hidden.values())))
     source = demo() if args.demo else pages(Twitch(), args)
-    for rows, more in batches(source, args, hidden):
-        if args.list:
+    stream = batches(source, args, hidden)
+    if args.list:
+        for rows, more in stream:
             for row in rows:
                 print(row["user_login"], row["viewer_count"], clean(row["game_name"]), clean(row["title"]), sep="\t")
             if more:
-                print("First batch only. Run interactively to continue.", file=sys.stderr)
+                print("First results only. Run interactively to continue.", file=sys.stderr)
             return
-        if not show(rows, more, args):
+    history = []
+    index = 0
+    while True:
+        if index >= len(history):
+            try:
+                history.append(next(stream))
+            except StopIteration:
+                return
+        rows, more = history[index]
+        can_prev = index > 0
+        has_next = more or index + 1 < len(history)
+        offset = sum(len(batch[0]) for batch in history[:index])
+        action = show(rows, has_next, args, offset, can_prev)
+        if action == "quit":
             return
+        if action == "next":
+            index += 1
+        elif action == "prev":
+            index = max(0, index - 1)
 
 
 if __name__ == "__main__":
