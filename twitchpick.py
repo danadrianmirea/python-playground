@@ -26,9 +26,10 @@ Storage
 
 How results work
   Twitch returns popular channels first. The picker scans pages, filters
-  locally and sorts each batch by ascending viewer count. Press n to page
-  through the list or d to skip to the next batch. For faster discovery,
-  narrow the search by language or game.
+  locally and sorts each batch by ascending viewer count. Use the arrow
+  keys to highlight a channel and Enter to launch it in the background;
+  press n for the next batch or q to quit. For faster discovery, narrow
+  the search by language or game.
   The live directory changes during a scan, so some streams may be missed.
 """
 import argparse
@@ -44,6 +45,11 @@ import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+try:
+    import curses
+except ImportError:
+    curses = None
 
 HOME = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "twitchpick"
 SESSION, HIDDEN = HOME / "session.json", HOME / "hidden.json"
@@ -246,7 +252,135 @@ def batches(source, args, hidden):
             found = []
 
 
-def show(rows, more, args):
+def launch(row, args):
+    url = "https://www.twitch.tv/" + row["user_login"]
+    if args.demo:
+        return "Demo only • streamlink --player vlc " + url + " best", True
+    if not all(shutil.which(exe) for exe in ("streamlink", "vlc")):
+        return "Install streamlink and vlc on your PATH to play " + url, False
+    try:
+        proc = subprocess.Popen(["streamlink", "--player", "vlc", url, "720p60"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as err:
+        return "Could not launch streamlink: " + clean(err), False
+    return f"Launched in background (pid {proc.pid}) • {url}", True
+
+
+def _put(win, y, x, text, attr=0, width=None):
+    try:
+        height, cols = win.getmaxyx()
+        if y < 0 or y >= height or x < 0 or x >= cols:
+            return
+        limit = cols - 1 - x if width is None else min(width, cols - 1 - x)
+        if limit > 0:
+            win.addnstr(y, x, text, limit, attr)
+    except curses.error:
+        pass
+
+
+def _colors():
+    try:
+        if curses.has_colors():
+            curses.start_color()
+            try:
+                curses.use_default_colors()
+                background = -1
+            except curses.error:
+                background = curses.COLOR_BLACK
+            curses.init_pair(1, curses.COLOR_BLACK, curses.COLOR_CYAN)
+            curses.init_pair(2, curses.COLOR_CYAN, background)
+            curses.init_pair(3, curses.COLOR_GREEN, background)
+            curses.init_pair(4, curses.COLOR_RED, background)
+            return (curses.color_pair(1) | curses.A_BOLD,
+                    curses.color_pair(2) | curses.A_BOLD,
+                    curses.color_pair(3), curses.color_pair(4))
+    except curses.error:
+        pass
+    return curses.A_REVERSE | curses.A_BOLD, curses.A_BOLD, curses.A_NORMAL, curses.A_BOLD
+
+
+def _show_curses(rows, more, args):
+    def run(stdscr):
+        stdscr.keypad(True)
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
+        sel_attr, head_attr, ok_attr, err_attr = _colors()
+        sel, top = 0, 0
+        message, message_attr = "", ok_attr
+        while True:
+            height, cols = stdscr.getmaxyx()
+            view_h = max(1, height - 4)
+            stdscr.erase()
+            title = ("Live follows" if not args.browse else "Browse Twitch") + "  •  fewest viewers first"
+            _put(stdscr, 0, 1, title, head_attr)
+            _put(stdscr, 1, 0, "    # VIEWERS   CHANNEL              GAME                    TITLE", curses.A_BOLD)
+            if rows:
+                sel = max(0, min(sel, len(rows) - 1))
+                if sel < top:
+                    top = sel
+                elif sel >= top + view_h:
+                    top = sel - view_h + 1
+                top = max(0, min(top, max(0, len(rows) - view_h)))
+                for i in range(view_h):
+                    idx = top + i
+                    if idx >= len(rows):
+                        break
+                    row = rows[idx]
+                    line = (f"{idx + 1:3} {row['viewer_count']:7}   {row['user_login']:<20.20} "
+                            f"{clean(row['game_name']):<23.23} {clean(row['title'])}")
+                    line = line[:max(20, cols - 4)]
+                    marker = "› " if idx == sel else "  "
+                    if idx == sel:
+                        _put(stdscr, 2 + i, 0, " " * (cols - 1), sel_attr)
+                    _put(stdscr, 2 + i, 0, marker + line, sel_attr if idx == sel else 0)
+            else:
+                text = "No matches in this batch." if more else "No matching live channels."
+                _put(stdscr, 2 + max(0, view_h // 2 - 1), max(1, (cols - len(text)) // 2), text)
+            if height >= 3:
+                status_attr = message_attr if message else curses.A_DIM
+                _put(stdscr, height - 2, 0, " " * (cols - 1))
+                _put(stdscr, height - 2, 1, message or " ", status_attr)
+            hint = "↑/↓ select  •  Enter play"
+            if more:
+                hint += "  •  n next batch"
+            hint += "  •  q quit"
+            _put(stdscr, height - 1, 0, " " * (cols - 1), head_attr)
+            _put(stdscr, height - 1, 1, hint, head_attr)
+            stdscr.refresh()
+
+            key = stdscr.getch()
+            message, message_attr = "", ok_attr
+            if key in (curses.KEY_UP, ord("k")):
+                if rows:
+                    sel = max(0, sel - 1)
+            elif key in (curses.KEY_DOWN, ord("j")):
+                if rows:
+                    sel = min(len(rows) - 1, sel + 1)
+            elif key == curses.KEY_PPAGE:
+                if rows:
+                    sel = max(0, sel - view_h)
+            elif key == curses.KEY_NPAGE:
+                if rows:
+                    sel = min(len(rows) - 1, sel + view_h)
+            elif key in (curses.KEY_ENTER, 10, 13):
+                if rows:
+                    message, ok = launch(rows[sel], args)
+                    message_attr = ok_attr if ok else err_attr
+            elif key == ord("n"):
+                if more:
+                    return True
+                if not rows:
+                    return False
+            elif key in (ord("q"), 27):
+                return False
+
+    return curses.wrapper(run)
+
+
+def _show_plain(rows, more, args):
     cols = shutil.get_terminal_size((100, 25)).columns
     height = max(4, min(shutil.get_terminal_size().lines - 7, 25))
     start = 0
@@ -282,19 +416,17 @@ def show(rows, more, args):
         elif choice == "p":
             start = max(start - height, 0)
         elif choice.isdecimal() and len(choice) <= 3 and 1 <= int(choice) <= len(subset):
-            url = "https://www.twitch.tv/" + subset[int(choice)-1]["user_login"]
-            if args.demo:
-                print("Demo only • streamlink --player vlc", url, "best")
-            elif not all(shutil.which(exe) for exe in ("streamlink", "vlc")):
-                print("Install streamlink and vlc on your PATH to play", url)
-            else:
-                try:
-                    proc = subprocess.Popen(["streamlink", "--player", "vlc", url, "720p60"],
-                                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                            stderr=subprocess.DEVNULL, start_new_session=True)
-                    print(f"Launched in background (pid {proc.pid}) • {url}")
-                except OSError as err:
-                    print("Could not launch streamlink:", clean(err))
+            message, _ = launch(subset[int(choice) - 1], args)
+            print(message)
+
+
+def show(rows, more, args):
+    if curses is not None and sys.stdin.isatty() and sys.stdout.isatty():
+        try:
+            return _show_curses(rows, more, args)
+        except curses.error:
+            pass
+    return _show_plain(rows, more, args)
 
 
 def main():
