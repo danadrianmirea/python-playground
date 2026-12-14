@@ -23,6 +23,7 @@ Storage
   The session file contains unencrypted OAuth tokens in a private directory
   under XDG_CONFIG_HOME (default ~/.config/twitchpick, file permissions 0600).
   Saved category and streamer exclusions live in exclusions.json there.
+  Exclusions apply only in browse mode; followers mode shows all live follows.
   --forget removes the local session. To revoke access, disconnect the app at
   https://www.twitch.tv/settings/connections. Saved exclusions are local.
 
@@ -439,9 +440,9 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers):
                 _put(stdscr, 2 + max(0, view_h // 2 - 1), max(1, (cols - len(text)) // 2), text)
             if height >= 3:
                 status_attr = message_attr if message else curses.A_DIM
+                status = "s exclude streamer  •  c exclude category" if args.browse else ""
                 _put(stdscr, height - 2, 0, " " * (cols - 1))
-                _put(stdscr, height - 2, 1,
-                     message or "s exclude streamer  •  c exclude category", status_attr)
+                _put(stdscr, height - 2, 1, message or status, status_attr)
             hint = "↑/↓ select  •  Enter play"
             if can_prev:
                 hint += "  •  p prev"
@@ -476,7 +477,7 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers):
             elif key == ord("p"):
                 if can_prev:
                     return "prev"
-            elif key == ord("s") and rows:
+            elif key == ord("s") and rows and args.browse:
                 login = clean(rows[sel]["user_login"])
                 name = login.casefold()
                 streamers[name] = login
@@ -489,7 +490,7 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers):
                     rows[:] = [row for row in rows if row["user_login"].casefold() != name]
                     sel = min(sel, max(0, len(rows) - 1))
                     message, message_attr = "Excluded streamer • " + login, ok_attr
-            elif key == ord("c") and rows:
+            elif key == ord("c") and rows and args.browse:
                 category = clean(rows[sel]["game_name"])
                 name = category.casefold()
                 categories[name] = category
@@ -605,6 +606,8 @@ def main():
         hidden[clean(game).casefold()] = clean(game)
     if args.game and clean(args.game).casefold() in hidden:
         parser.error("This category is excluded. Remove --exclude or run --unhide first.")
+    if not args.browse:
+        hidden, streamers = {}, {}
     if args.demo:
         print("Offline preview • fictional channels", file=sys.stderr)
     if not args.list:
