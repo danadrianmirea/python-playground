@@ -350,11 +350,11 @@ class Prefetcher:
 def launch(row, args):
     url = "https://www.twitch.tv/" + row["user_login"]
     if args.demo:
-        return f"Demo only • streamlink --player vlc {url} {QUALITY}", True
+        return f"Demo only • streamlink --player vlc {url} {args.quality}", True
     if not all(shutil.which(exe) for exe in ("streamlink", "vlc")):
         return "Install streamlink and vlc on your PATH to play " + url, False
     try:
-        proc = subprocess.Popen(["streamlink", "--player", "vlc", url, QUALITY],
+        proc = subprocess.Popen(["streamlink", "--player", "vlc", url, args.quality],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as err:
@@ -575,6 +575,7 @@ def main():
     parser.add_argument("-us", "--unhide-streamer", action="append", default=[], metavar="STREAMER", help="remove a hidden streamer and exit")
     parser.add_argument("-hd", "--hidden", action="store_true", help="show saved exclusions and exit")
     parser.add_argument("-p", "--pages", type=int, default=125, help="pause after this many API pages to ask before continuing")
+    parser.add_argument("-q", "--quality", default=QUALITY, help=f"stream quality (default: {QUALITY})")
     parser.add_argument("-ls", "--list", action="store_true", help="print the first results and exit")
     parser.add_argument("-f", "--forget", action="store_true", help="delete the local session and exit")
     parser.add_argument("-d", "--demo", action="store_true", help="try sample data offline without playback")
