@@ -30,8 +30,9 @@ Storage
 How results work
   Twitch returns popular channels first. The picker scans pages, filters
   locally and sorts results by descending viewer count. Use the arrow
-  keys to highlight a channel and Enter to launch it in the background;
-  press n for next results, p for previous results, r to refresh the
+  keys to highlight a channel and Enter to launch it in the background.
+  Press Ctrl+C to copy its command without launching it.
+  Press n for next results, p for previous results, r to refresh the
   displayed streams and cached next results, or q to quit. Press s
   to hide the selected streamer or c to hide their category. Saved
   exclusions are reloaded on every run. For faster discovery, narrow the
@@ -43,6 +44,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -372,14 +374,37 @@ class Prefetcher:
             return None
 
 
-def launch(row, args):
+def stream_command(row, args):
     url = "https://www.twitch.tv/" + row["user_login"]
+    return ["streamlink", "--player", "mpv", url, args.quality]
+
+
+def copy_command(row, args):
+    command = shlex.join(stream_command(row, args))
+    helpers = []
+    if os.environ.get("WAYLAND_DISPLAY"):
+        helpers.append(["wl-copy"])
+    helpers.extend([["xsel", "--clipboard", "--input"], ["xclip", "-selection", "clipboard"]])
+    for helper in helpers:
+        if shutil.which(helper[0]):
+            try:
+                subprocess.run(helper, input=command, text=True, check=True,
+                               stderr=subprocess.DEVNULL, timeout=3)
+                return "Copied • " + command, True
+            except (OSError, subprocess.SubprocessError):
+                continue
+    return "Clipboard unavailable (wl-copy, xsel or xclip) • " + command, False
+
+
+def launch(row, args):
+    command = stream_command(row, args)
+    url = command[3]
     if args.demo:
-        return f"Demo only • streamlink --player mpv {url} {args.quality}", True
+        return "Demo only • " + shlex.join(command), True
     if not all(shutil.which(exe) for exe in ("streamlink", "mpv")):
         return "Install streamlink and mpv on your PATH to play " + url, False
     try:
-        proc = subprocess.Popen(["streamlink", "--player", "mpv", url, args.quality],
+        proc = subprocess.Popen(command,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as err:
@@ -501,7 +526,7 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers,
                     status = message or ("s exclude streamer  •  c exclude category" if args.browse else "")
                 _put(stdscr, height - 2, 0, " " * (cols - 1))
                 _put(stdscr, height - 2, 1, status, status_attr)
-            hint = "↑/↓ select  •  Enter play"
+            hint = "↑/↓ select  •  Enter play  •  Ctrl+C copy"
             if can_prev:
                 hint += "  •  p prev"
             if has_next:
@@ -513,7 +538,10 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers,
             stdscr.refresh()
 
             stdscr.timeout(100 if pending_thread is not None else -1)
-            key = stdscr.getch()
+            try:
+                key = stdscr.getch()
+            except KeyboardInterrupt:
+                key = 3  # Ctrl+C normally raises SIGINT in cbreak mode.
             if pending_thread is not None:
                 if pending_thread.is_alive():
                     continue
@@ -544,6 +572,9 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers,
                 if rows:
                     message, ok = launch(rows[sel], args)
                     message_attr = ok_attr if ok else err_attr
+            elif key == 3 and rows:
+                message, ok = copy_command(rows[sel], args)
+                message_attr = ok_attr if ok else err_attr
             elif key == ord("n"):
                 if has_next:
                     if on_navigate is None:
