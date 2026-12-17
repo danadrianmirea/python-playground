@@ -29,8 +29,9 @@ Storage
 
 How results work
   Twitch returns popular channels first. The picker scans pages, filters
-  locally and sorts results by descending viewer count. Use the arrow
-  keys to highlight a channel and Enter to launch it in the background.
+  locally and sorts results by descending viewer count. Use Up/Down
+  to highlight a channel and Left/Right to lower or raise playback quality.
+  Press Enter to launch the channel in the background.
   Press Ctrl+C to copy its command without launching it.
   Press n for next results, p for previous results, r to refresh the
   displayed streams and cached next results, or q to quit. Press s
@@ -66,7 +67,20 @@ LEGACY_HIDDEN = HOME / "hidden.json"
 AUTH = "https://id.twitch.tv/oauth2/"
 HELIX = "https://api.twitch.tv/helix/"
 SCOPE = "user:read:follows"
-QUALITY = "720p60"  # use "1080p60" for best quality
+QUALITY = "720p60"
+QUALITY_STEPS = ("160p", "360p", "480p", "720p", "720p60", "1080p", "1080p60", "1440p60", "2160p60")
+
+
+def step_quality(current, direction):
+    # Locate custom numeric preferences between the standard presets.
+    steps = list(QUALITY_STEPS)
+    if current not in steps:
+        if not re.fullmatch(r"[0-9]+p[0-9]*", current):
+            return steps[-1] if current == "best" else steps[0]
+        steps.append(current)
+        steps.sort(key=lambda q: tuple(int(n or 0) for n in q.split("p")))
+    index = steps.index(current) + direction
+    return steps[max(0, min(index, len(steps) - 1))]
 
 
 def clean(value):
@@ -376,7 +390,12 @@ class Prefetcher:
 
 def stream_command(row, args):
     url = "https://www.twitch.tv/" + row["user_login"]
-    return ["streamlink", "--player", "mpv", url, args.quality]
+    command = ["streamlink", "--player", "mpv"]
+    if re.fullmatch(r"[0-9]+p[0-9]*", args.quality):
+        # With lower variants excluded, "worst" is the closest upgrade.
+        command.extend(["--stream-sorting-excludes", f"<{args.quality}"])
+        return command + [url, f"{args.quality},worst,best-unfiltered"]
+    return command + [url, args.quality]
 
 
 def copy_command(row, args):
@@ -398,7 +417,7 @@ def copy_command(row, args):
 
 def launch(row, args):
     command = stream_command(row, args)
-    url = command[3]
+    url = command[-2]
     if args.demo:
         return "Demo only • " + shlex.join(command), True
     if not all(shutil.which(exe) for exe in ("streamlink", "mpv")):
@@ -488,7 +507,8 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers,
             height, cols = stdscr.getmaxyx()
             view_h = max(1, height - 4)
             stdscr.erase()
-            title = ("Live follows" if not args.browse else "Browse Twitch") + "  •  most viewers first"
+            title = ("Live follows" if not args.browse else "Browse Twitch")
+            title += f"  •  ← Quality: {args.quality} →  •  most viewers first"
             _put(stdscr, 0, 1, title, head_attr)
             _put(stdscr, 1, 0, "    # VIEWERS   CHANNEL              GAME                    TITLE", curses.A_BOLD)
             if rows:
@@ -556,7 +576,9 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers,
             if key == -1:
                 continue
             message, message_attr = "", ok_attr
-            if key in (curses.KEY_UP, ord("k")):
+            if key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+                args.quality = step_quality(args.quality, 1 if key == curses.KEY_RIGHT else -1)
+            elif key in (curses.KEY_UP, ord("k")):
                 if rows:
                     sel = max(0, sel - 1)
             elif key in (curses.KEY_DOWN, ord("j")):
@@ -659,11 +681,15 @@ def _show_plain(rows, has_next, args, offset=0, can_prev=False, notice=""):
             options.append("p prev")
         if start + height < len(rows) or has_next:
             options.append("n next")
+        options.append(f"-/+ quality {args.quality}")
         options.append("r refresh")
         options.append("q quit")
         choice = input("  •  ".join(options) + " > ").strip().lower()
         if choice in ("q", "quit", ""):
             return "quit"
+        if choice in ("-", "+", "\x1b[d", "\x1b[c"):
+            args.quality = step_quality(args.quality, 1 if choice in ("+", "\x1b[c") else -1)
+            continue
         if choice == "r":
             return "refresh"
         if choice == "n":
@@ -708,7 +734,11 @@ def main():
     parser.add_argument("-us", "--unhide-streamer", action="append", default=[], metavar="STREAMER", help="remove a hidden streamer and exit")
     parser.add_argument("-hd", "--hidden", action="store_true", help="show saved exclusions and exit")
     parser.add_argument("-p", "--pages", type=int, default=125, help="pause after this many API pages to ask before continuing")
-    parser.add_argument("-q", "--quality", default=QUALITY, help=f"stream quality (default: {QUALITY})")
+    parser.add_argument(
+        "-q", "--quality", default=QUALITY,
+        help=f"Prefer this quality (default: {QUALITY}), then the next higher "
+             "quality, then the best available if all are lower.",
+    )
     parser.add_argument("-ls", "--list", action="store_true", help="print the first results and exit")
     parser.add_argument("-f", "--forget", action="store_true", help="delete the local session and exit")
     parser.add_argument("-d", "--demo", action="store_true", help="try sample data offline without playback")
