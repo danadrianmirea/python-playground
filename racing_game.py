@@ -21,6 +21,8 @@ pygame.display.set_caption("Apex Rush")
 
 # Game constants
 FPS = 60
+# Scale vehicle physics only. Countdown and lap timers use real time.
+RACE_PACE = 0.8
 DRIVE_KEYS = {
     pygame.K_w: pygame.K_UP, pygame.K_s: pygame.K_DOWN,
     pygame.K_a: pygame.K_LEFT, pygame.K_d: pygame.K_RIGHT,
@@ -265,7 +267,7 @@ class Car:
         self.max_speed = 6 if is_player else 5
         self.acceleration = 0.15
         self.braking = 0.2
-        self.friction = 0.05
+        self.friction = 0.05 * RACE_PACE
         self.turn_speed = 0.04  # radians per frame
 
         self.sprite = formula_car(color)
@@ -280,18 +282,18 @@ class Car:
         self.race_time = 0
 
     def accelerate(self):
-        self.speed = min(self.speed + self.acceleration, self.max_speed)
+        self.speed = min(self.speed + self.acceleration * RACE_PACE, self.max_speed)
 
     def brake(self):
-        self.speed = max(self.speed - self.braking, -self.max_speed / 2)
+        self.speed = max(self.speed - self.braking * RACE_PACE, -self.max_speed / 2)
 
     def turn_left(self):
         if abs(self.speed) > 0.5:
-            self.angle -= self.turn_speed * (self.speed / self.max_speed)
+            self.angle -= self.turn_speed * RACE_PACE * (self.speed / self.max_speed)
 
     def turn_right(self):
         if abs(self.speed) > 0.5:
-            self.angle += self.turn_speed * (self.speed / self.max_speed)
+            self.angle += self.turn_speed * RACE_PACE * (self.speed / self.max_speed)
 
     def update(self, track):
         """Update car position and state."""
@@ -312,8 +314,9 @@ class Car:
             self.speed += self.friction
 
         previous_x = self.x
-        self.x += math.cos(self.angle) * self.speed
-        self.y += math.sin(self.angle) * self.speed
+        distance = self.speed * RACE_PACE
+        self.x += math.cos(self.angle) * distance
+        self.y += math.sin(self.angle) * distance
 
         self.on_kerb = False
         self._resolve_track_contact(track)
@@ -357,7 +360,7 @@ class Car:
             self.y += inward.y
             rect.center = round(self.x), round(self.y)
         self.on_kerb = True
-        self.speed *= 0.94
+        self.speed *= 0.94 ** RACE_PACE
 
     def draw(self, surface):
         sprite = self._rotated_sprite()
@@ -424,7 +427,7 @@ class AICar(Car):
         while angle_diff < -math.pi:
             angle_diff += 2 * math.pi
 
-        turn = 0.105 + self.steering_noise
+        turn = (0.105 + self.steering_noise) * RACE_PACE
         self.angle += max(-turn, min(turn, angle_diff))
         if abs(angle_diff) > 0.55 and self.speed > 4:
             self.brake()
@@ -964,7 +967,7 @@ class Game:
 
         stats = [
             ("LAP", lap_display),
-            ("KM/H", str(int(abs(self.player.speed) * 30))),
+            ("KM/H", str(int(abs(self.player.speed) * RACE_PACE * 30))),
             ("POSITION", f"{position} / {len(self.cars)}"),
             ("LAP TIME", lap_time),
             ("BEST LAP", best),
