@@ -38,45 +38,90 @@ start_font = pygame.font.Font(None, 116)
 small_font = pygame.font.Font(None, 24)
 clock = pygame.time.Clock()
 
-# The road follows a constant-radius offset from a horizontal segment.
-LEFT, RIGHT, MID = 310, 590, 350
-RADIUS, HALF_WIDTH = 215, 78
-TOP = MID - RADIUS
+Vector = pygame.Vector2
+TOP = 135
 FINISH = (480, TOP)
 GRID = [(428, TOP - 30), (404, TOP + 30), (366, TOP - 30), (342, TOP + 30)]
-Vector = pygame.Vector2
 
 
-def arc(x, start):
-    return [Vector(x, MID) + Vector(RADIUS, 0).rotate(a)
-            for a in range(start, start + 181, 30)]
+def rounded_loop(corners):
+    """Round each corner with a quadratic curve between adjacent midpoints."""
+    points = list(map(Vector, corners))
+    curve = []
+    for i, point in enumerate(points):
+        start = (points[i-1] + point) / 2
+        end = (points[(i+1) % len(points)] + point) / 2
+        for step in range(48):
+            t = step / 48
+            curve.append(start.lerp(point, t).lerp(point.lerp(end, t), t))
+    return curve
 
 
-TRACK_WAYPOINTS = [Vector(FINISH), *arc(RIGHT, -90), *arc(LEFT, 90)]
+def oval():
+    return [Vector(x, 350) + Vector(215, 0).rotate(angle)
+            for x, start in [(590, -90), (310, 90)]
+            for angle in range(start, start+181, 2)]
 
 
-def radial_offset(x, y):
-    return Vector(x - max(LEFT, min(RIGHT, x)), y - MID)
+def sample_loop(curve):
+    """Space samples evenly, starting on the shared finish straight."""
+    first = next(i for i, p in enumerate(curve) if p.x >= FINISH[0] and p.y == TOP)
+    points = [Vector(FINISH)] + curve[first:] + curve[:first] + [Vector(FINISH)]
+    lengths = [a.distance_to(b) for a, b in zip(points, points[1:])]
+    total = sum(lengths)
+    count = round(total / 32) * 4
+    segment = 0
+    start = 0
+    samples = []
+    for i in range(count):
+        distance = i * total / count
+        while start + lengths[segment] <= distance:
+            start += lengths[segment]
+            segment += 1
+        t = (distance - start) / lengths[segment]
+        samples.append(points[segment].lerp(points[segment+1], t))
+    return samples
 
 
-def oval(surface, color, radius):
-    pygame.draw.rect(surface, color, (LEFT, MID-radius, RIGHT-LEFT, 2*radius))
-    for x in (LEFT, RIGHT):
-        pygame.draw.circle(surface, color, (x, MID), radius)
+class Track:
+    def __init__(self, name, width, curve):
+        self.name = name
+        self.width = width
+        self.path = sample_loop(curve)
+        self.waypoints = self.path[::8]
+        self.normals = [(self.path[(i+1) % len(self.path)] - self.path[i-1]).normalize().rotate(90)
+                        for i in range(len(self.path))]
+        self.background = None
+
+    def prepare(self):
+        if self.background is None:
+            self.background = landscape(self)
+            self.preview = pygame.transform.smoothscale(self.background, (396, 308))
+        return self
+
+    def nearest(self, position):
+        return min(self.path, key=position.distance_squared_to)
+
+    def edge(self, offset):
+        return [p + n * offset for p, n in zip(self.path, self.normals)]
 
 
-def road_mask():
-    """Use the same two ovals as the asphalt, excluding the painted kerbs."""
-    surface = pygame.Surface(WORLD_SIZE, pygame.SRCALPHA)
-    oval(surface, WHITE, RADIUS + HALF_WIDTH)
-    oval(surface, (0, 0, 0, 0), RADIUS - HALF_WIDTH)
-    return pygame.mask.from_surface(surface)
+TRACKS = [
+    Track("Park Oval", 78, oval()),
+    Track("Cedar Bend", 70, rounded_loop([
+        (180,135), (410,135), (670,135), (825,320), (720,615),
+        (470,595), (325,430), (80,465), (95,205)])),
+    Track("River Run", 62, rounded_loop([
+        (130,135), (410,135), (660,135), (845,230), (740,430),
+        (555,325), (510,610), (130,610), (65,455), (235,335), (65,245)])),
+    Track("Pine Ridge", 56, rounded_loop([
+        (115,135), (410,135), (790,135), (820,335), (660,345),
+        (840,530), (735,640), (465,600), (477,298), (287,334),
+        (310,615), (70,620), (95,375)])),
+]
 
 
-ROAD_MASK = road_mask()
-
-
-def landscape():
+def landscape(track):
     rng = random.Random(72)
     ground = pygame.Surface(WORLD_SIZE).convert()
     ground.fill((74, 145, 71))
@@ -90,9 +135,8 @@ def landscape():
     for _ in range(320):
         x, y = rng.randrange(WORLD_WIDTH), rng.randrange(WORLD_HEIGHT)
         r = rng.randint(10, 23)
-        if abs(radial_offset(x, y).length() - RADIUS) < HALF_WIDTH + r + 20:
-            continue
-        if 225 < x < 675 and 260 < y < 440:
+        pos = Vector(x, y)
+        if pos.distance_to(track.nearest(pos)) < track.width + r + 20:
             continue
         pygame.draw.circle(ground, (44, 108, 57), (x+4, y+6), r)
         pygame.draw.circle(ground, (23, 86, 54), (x, y), r)
@@ -102,36 +146,34 @@ def landscape():
             pygame.draw.circle(ground, (85, 155, 64), (center[0]-2, center[1]-3), r//3)
 
     road = ground.copy()
-    inner, outer = RADIUS-HALF_WIDTH, RADIUS+HALF_WIDTH
-    oval(road, WHITE, outer+8)
-    oval(road, (69, 73, 78), outer)
-    oval(road, WHITE, inner)
-    hole = pygame.Surface(WORLD_SIZE, pygame.SRCALPHA)
-    oval(hole, WHITE, inner-8)
-    hole.blit(ground, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
-    road.blit(hole, (0, 0))
+    # The asphalt pixels define both the visible road and the collision mask.
+    asphalt = pygame.Surface(WORLD_SIZE, pygame.SRCALPHA)
+    # Sweep discs along the path so tight inside bends cannot fold over.
+    for point in track.path:
+        pygame.draw.circle(road, WHITE, point, track.width + 8)
+        pygame.draw.circle(asphalt, (69, 73, 78), point, track.width)
+    for side in (-1, 1):
+        edge = track.edge(side * track.width)
+        border = track.edge(side * (track.width + 8))
+        for i in range(len(edge)):
+            bend = track.normals[i].distance_to(track.normals[i-1]) > 0.01
+            color = RED if bend and i % 4 < 2 else WHITE
+            pygame.draw.polygon(road, color, [edge[i-1], border[i-1], border[i], edge[i]])
+    track.mask = pygame.mask.from_surface(asphalt)
     for _ in range(90000):
         x, y = rng.randrange(WORLD_WIDTH), rng.randrange(WORLD_HEIGHT)
-        if inner+1 < radial_offset(x, y).length() < outer-1:
+        if track.mask.get_at((x, y)):
             v = rng.randint(55, 84)
-            road.set_at((x, y), (v, v+4, v+9))
-
-    # Red and white kerbs on the bends.
-    for x, start in [(LEFT, 90), (RIGHT, -90)]:
-        for radius in (inner-8, outer):
-            for a in range(start, start+180, 12):
-                points = [Vector(x, MID) + Vector(r, 0).rotate(angle)
-                          for r in (radius+1, radius+7)
-                          for angle in (a, a+6)]
-                pygame.draw.polygon(road, RED, [points[i] for i in (0,1,3,2)])
+            asphalt.set_at((x, y), (v, v+4, v+9))
+    road.blit(asphalt, (0, 0))
 
     for x, y in GRID:
         pygame.draw.lines(road, WHITE, False,
                           [(x-22,y-15), (x+24,y-15), (x+24,y+15), (x-22,y+15)], 2)
-    for row in range(20):
+    for row in range(math.ceil(track.width / 4)):
         for col in range(3):
             color = WHITE if (row+col)%2 else INK
-            road.fill(color, (FINISH[0]-12+8*col, TOP-80+8*row, 8, 8))
+            road.fill(color, (FINISH[0]-12+8*col, TOP-track.width+8*row, 8, min(8, 2*track.width-8*row)))
     return road
 
 
@@ -204,7 +246,7 @@ class Car:
         if abs(self.speed) > 0.5:
             self.angle += self.turn_speed * (self.speed / self.max_speed)
 
-    def update(self, track_waypoints):
+    def update(self, track):
         """Update car position and state."""
         if self.finished:
             return
@@ -226,40 +268,40 @@ class Car:
         self.x += math.cos(self.angle) * self.speed
         self.y += math.sin(self.angle) * self.speed
 
-        self._resolve_track_contact()
+        self._resolve_track_contact(track)
+        track_waypoints = track.waypoints
 
         target = track_waypoints[self.current_waypoint]
         if self.current_waypoint == 0:
-            if self.y < MID and previous_x < FINISH[0] <= self.x:
+            if abs(self.y - TOP) <= track.width and previous_x < FINISH[0] <= self.x:
                 self.laps_completed += 1
                 self.current_waypoint = 1
                 if self.laps_completed == self.total_laps:
                     self.finished = True
                 else:
                     self.lap_started_at = self.race_time
-        elif target.distance_to((self.x, self.y)) < 80:
+        elif target.distance_to((self.x, self.y)) < track.width:
             self.current_waypoint = (self.current_waypoint+1) % len(track_waypoints)
 
     def _rotated_sprite(self):
         return pygame.transform.rotozoom(self.sprite, -math.degrees(self.angle), 1)
 
-    def _resolve_track_contact(self):
-        offset = radial_offset(self.x, self.y)
-        deviation = offset.length() - RADIUS
-        # The sprite's half-diagonal is only a quick rejection test.
-        if abs(deviation) < HALF_WIDTH - 27:
+    def _resolve_track_contact(self, track):
+        position = Vector(self.x, self.y)
+        inward = track.nearest(position) - position
+        if inward.length() < track.width - 29:
             return
 
         sprite = self._rotated_sprite()
         mask = pygame.mask.from_surface(sprite)
         area = mask.count()
         rect = sprite.get_rect(center=(round(self.x), round(self.y)))
-        if ROAD_MASK.overlap_area(mask, rect.topleft) == area:
+        if track.mask.overlap_area(mask, rect.topleft) == area:
             return
 
         # Keep tangential movement and push only the overlapping pixels clear.
-        inward = offset.normalize() * (-1 if deviation > 0 else 1)
-        while ROAD_MASK.overlap_area(mask, rect.topleft) < area:
+        inward.normalize_ip()
+        while track.mask.overlap_area(mask, rect.topleft) < area:
             self.x += inward.x
             self.y += inward.y
             rect.center = round(self.x), round(self.y)
@@ -299,37 +341,22 @@ class AICar(Car):
         while angle_diff < -math.pi:
             angle_diff += 2 * math.pi
 
-        # Steer towards target - stronger steering
-        steer_strength = 0.07
-        if angle_diff > 0.03:
-            self.angle += steer_strength + self.steering_noise
-        elif angle_diff < -0.03:
-            self.angle -= steer_strength + self.steering_noise
-
-        if abs(angle_diff) > 0.8:
-            self.ai_target_speed = self.max_speed * 0.7
-        elif abs(angle_diff) > 0.5:
-            self.ai_target_speed = self.max_speed * 0.85
-        else:
-            self.ai_target_speed = self.max_speed
-
-        # Accelerate or brake to reach target speed
-        if self.speed < self.ai_target_speed:
-            self.accelerate()
-        elif self.speed > self.ai_target_speed + 1.0:
+        turn = 0.105 + self.steering_noise
+        self.angle += max(-turn, min(turn, angle_diff))
+        if abs(angle_diff) > 0.55 and self.speed > 4:
             self.brake()
+        else:
+            self.accelerate()
 
 
 class RaceMenu:
     """Keep race settings between visits to the menu."""
 
     def __init__(self):
-        self.background = landscape()
-        self.preview = pygame.transform.smoothscale(self.background, (396, 308))
-        self.tracks = [("Park Oval", TRACK_WAYPOINTS)]
+        self.tracks = TRACKS
         self.values = [0, 3, 3]
         self.limits = [(0, len(self.tracks) - 1), (1, 99), (0, 3)]
-        self.selected = 1
+        self.selected = 0
         self.rows = [pygame.Rect(500, 220 + i * 76, 340, 62) for i in range(3)]
         self.start = pygame.Rect(500, 464, 340, 64)
         self.title = pygame.font.Font(None, 68)
@@ -367,9 +394,12 @@ class RaceMenu:
             surface.blit(text, text.get_rect(center=(x, y)))
 
         label("RACE SETUP", self.title, WHITE, 450, 138)
-        surface.blit(self.preview, (60, 220))
         track, laps, opponents = self.values
-        options = [("TRACK", self.tracks[track][0]), ("LAPS", str(laps)),
+        surface.blit(self.tracks[track].prepare().preview, (60, 220))
+        difficulty = ("Easy", "Intermediate", "Advanced", "Expert")[track]
+        label(f"Track {track + 1} of {len(self.tracks)}   /   {difficulty}",
+              small_font, YELLOW, 258, 552)
+        options = [("TRACK", self.tracks[track].name), ("LAPS", str(laps)),
                    ("OPPONENTS", str(opponents))]
         for i, (rect, (name, value)) in enumerate(zip(self.rows, options)):
             pygame.draw.rect(surface, (35, 46, 58), rect, border_radius=8)
@@ -397,7 +427,8 @@ class Game:
     def __init__(self, menu):
         self.menu = menu
         track, laps, opponents = menu.values
-        self.waypoints = menu.tracks[track][1]
+        self.track = menu.tracks[track].prepare()
+        self.waypoints = self.track.waypoints
         self.game_over = False
         self.won = False
         self.held_keys = {}
@@ -406,7 +437,7 @@ class Game:
         self.countdown = 3 * FPS
         self.go_frames = 0
         self.finished_positions = []
-        self.background = menu.background
+        self.background = self.track.background
         self.player = Car(*GRID[0], RED, is_player=True)
         self.cars = [self.player]
         rivals = [((255, 157, 30), "Blaze"), ((30, 218, 248), "Storm"),
@@ -415,6 +446,7 @@ class Game:
             self.cars.append(AICar(*GRID[i], color, name))
         for car in self.cars:
             car.total_laps = laps
+            car.turn_speed = 0.04 + (78 - self.track.width) * 0.0025
 
     def _pause_buttons(self):
         x, y = screen.get_rect().center
@@ -495,14 +527,14 @@ class Game:
             self.player.turn_right()
 
         # Update player
-        self.player.update(self.waypoints)
+        self.player.update(self.track)
 
         # Update AI cars
         for car in self.cars:
             if car.is_player:
                 continue
             car.update_ai(self.waypoints)
-            car.update(self.waypoints)
+            car.update(self.track)
 
         # Check finish
         finished_cars = [c for c in self.cars if c.finished and c not in self.finished_positions]
