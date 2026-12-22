@@ -1,11 +1,14 @@
 # racing_game.py - Top-down racing game
 
+from array import array
+
 import pygame
 import math
 import random
 from pathlib import Path
 
 # Initialize pygame
+pygame.mixer.pre_init(44100, -16, 2, 512)
 pygame.init()
 
 # Keep world coordinates independent of the HUD.
@@ -273,6 +276,7 @@ class Car:
         self.started_at = None
         self.lap_started_at = 0
         self.best_lap = None
+        self.on_kerb = False
         self.race_time = 0
 
     def accelerate(self):
@@ -311,6 +315,7 @@ class Car:
         self.x += math.cos(self.angle) * self.speed
         self.y += math.sin(self.angle) * self.speed
 
+        self.on_kerb = False
         self._resolve_track_contact(track)
         track_waypoints = track.waypoints
 
@@ -351,6 +356,7 @@ class Car:
             self.x += inward.x
             self.y += inward.y
             rect.center = round(self.x), round(self.y)
+        self.on_kerb = True
         self.speed *= 0.94
 
     def draw(self, surface):
@@ -972,7 +978,99 @@ class Game:
         centered(hint, small_font, WHITE, status_x, row + 12)
 
 
+class RaceAudio:
+    """Synthesize race and menu effects using the pygame mixer."""
+
+    def __init__(self):
+        self.enabled = bool(pygame.mixer.get_init())
+        self.muted = False
+        self.player = None
+        if not self.enabled:
+            return
+
+        self.rate, _, self.channels = pygame.mixer.get_init()
+        pygame.mixer.set_reserved(1)
+        self.kerb = pygame.mixer.Channel(0)
+        noise = random.Random(12)
+        self.scrape = self.sound(noise.uniform(-0.15, 0.15) for _ in range(self.rate // 5))
+        self.effects = {
+            "click": self.notes(0.055, 660),
+            "tick": self.notes(0.14, 440),
+            "go": self.notes(0.32, 880),
+            "lap": self.notes(0.10, 659, 988),
+            "win": self.notes(0.15, 523, 659, 784, 1047, 1319),
+            "finish": self.notes(0.18, 587, 440, 392),
+        }
+
+    def sound(self, samples):
+        pcm = array("h")
+        for sample in samples:
+            pcm.extend([int(sample * 32767)] * self.channels)
+        return pygame.mixer.Sound(buffer=pcm)
+
+    def notes(self, duration, *frequencies):
+        length = int(duration * self.rate)
+
+        def samples():
+            for frequency in frequencies:
+                for i in range(length):
+                    envelope = min(1, i / 180, (length - i) / (length * 0.45))
+                    angle = math.tau * frequency * i / self.rate
+                    yield envelope * (0.18 * math.sin(angle) + 0.035 * math.sin(2 * angle))
+        return self.sound(samples())
+
+    def play(self, name):
+        if self.enabled and not self.muted:
+            self.effects[name].play()
+
+    def toggle(self):
+        if self.enabled:
+            self.muted = not self.muted
+            pygame.mixer.stop()
+            self.play("click")
+
+    def update(self, game):
+        if not self.enabled:
+            return
+        if game is None:
+            if self.player is not None:
+                self.kerb.stop()
+                self.player = None
+            return
+        car = game.player
+        if car is not self.player:
+            self.kerb.stop()
+            self.player = car
+            self.count = None
+            self.laps = 0
+            self.finished = False
+        if game.paused_at is not None:
+            pygame.mixer.stop()
+            return
+        count = math.ceil(game.countdown / FPS)
+        if count != self.count:
+            self.play("tick" if count else "go")
+            self.count = count
+        if game.won or game.game_over or car.finished:
+            self.kerb.stop()
+            if not self.finished:
+                self.play("win" if game.finished_positions and game.finished_positions[0] is car else "finish")
+                self.finished = True
+            return
+        if car.laps_completed != self.laps:
+            self.play("lap")
+            self.laps = car.laps_completed
+        speed = min(1, abs(car.speed) / car.max_speed)
+        if car.on_kerb and speed > 0.05 and not self.muted:
+            if not self.kerb.get_busy():
+                self.kerb.play(self.scrape, loops=-1)
+            self.kerb.set_volume(speed)
+        else:
+            self.kerb.stop()
+
+
 def main():
+    audio = RaceAudio()
     title = TitleMenu()
     setups = {mode: RaceMenu(mode) for mode in (TRIAL, SINGLE, CUP)}
     setups[RANDOM] = RandomMenu()
@@ -982,6 +1080,16 @@ def main():
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_m:
+                audio.toggle()
+                continue
+            if not isinstance(current, Game):
+                if (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1) or (
+                    event.type == pygame.KEYDOWN and event.key in
+                    (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT,
+                     pygame.K_RETURN, pygame.K_SPACE, pygame.K_ESCAPE)
+                ):
+                    audio.play("click")
             if current is title:
                 choice = title.handle_event(event)
                 if choice == "Exit":
@@ -1004,7 +1112,11 @@ def main():
 
         if isinstance(current, Game):
             current.update()
+        audio.update(current if isinstance(current, Game) else None)
         current.draw(screen)
+        if current is title and audio.enabled:
+            text = "M  /  SOUND OFF" if audio.muted else "M  /  SOUND ON"
+            label(screen, text, small_font, WHITE, 165, 695)
         pygame.display.flip()
 
 
