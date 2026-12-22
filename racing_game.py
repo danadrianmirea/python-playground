@@ -8,14 +8,25 @@ import sys
 # Initialize pygame
 pygame.init()
 
-# Screen dimensions
-SCREEN_WIDTH = 900
-SCREEN_HEIGHT = 700
-screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+# Keep world coordinates independent of the HUD.
+WORLD_WIDTH = 900
+WORLD_HEIGHT = 700
+WORLD_SIZE = (WORLD_WIDTH, WORLD_HEIGHT)
+HUD_HEIGHT = 64
+screen = pygame.display.set_mode((WORLD_WIDTH, WORLD_HEIGHT + HUD_HEIGHT))
 pygame.display.set_caption("Racing Game")
 
 # Game constants
 FPS = 60
+DRIVE_KEYS = {
+    pygame.K_w: pygame.K_UP, pygame.K_s: pygame.K_DOWN,
+    pygame.K_a: pygame.K_LEFT, pygame.K_d: pygame.K_RIGHT,
+}
+# Also recognize the physical WASD cluster on other keyboard layouts.
+DRIVE_SCANCODES = {
+    pygame.KSCAN_W: pygame.K_UP, pygame.KSCAN_S: pygame.K_DOWN,
+    pygame.KSCAN_A: pygame.K_LEFT, pygame.KSCAN_D: pygame.K_RIGHT,
+}
 
 WHITE = (247, 246, 232)
 RED = (252, 50, 45)
@@ -23,7 +34,6 @@ GREEN = (126, 238, 120)
 YELLOW = (255, 219, 69)
 INK = (20, 27, 35)
 font = pygame.font.Font(None, 36)
-game_over_font = pygame.font.Font(None, 60)
 small_font = pygame.font.Font(None, 24)
 clock = pygame.time.Clock()
 
@@ -56,17 +66,17 @@ def oval(surface, color, radius):
 
 def landscape():
     rng = random.Random(72)
-    ground = pygame.Surface(screen.get_size()).convert()
+    ground = pygame.Surface(WORLD_SIZE).convert()
     ground.fill((74, 145, 71))
-    for x in range(0, SCREEN_WIDTH, 84):
-        ground.fill((79, 151, 74), (x, 0, 42, SCREEN_HEIGHT))
+    for x in range(0, WORLD_WIDTH, 84):
+        ground.fill((79, 151, 74), (x, 0, 42, WORLD_HEIGHT))
     for _ in range(29000):
-        x, y = rng.randrange(SCREEN_WIDTH), rng.randrange(SCREEN_HEIGHT)
+        x, y = rng.randrange(WORLD_WIDTH), rng.randrange(WORLD_HEIGHT)
         shade = rng.choice([(62, 132, 64), (103, 164, 77), (88, 155, 69)])
         pygame.draw.line(ground, shade, (x, y), (x+1, y-rng.randrange(3)))
 
     for _ in range(320):
-        x, y = rng.randrange(SCREEN_WIDTH), rng.randrange(SCREEN_HEIGHT)
+        x, y = rng.randrange(WORLD_WIDTH), rng.randrange(WORLD_HEIGHT)
         r = rng.randint(10, 23)
         if abs(radial_offset(x, y).length() - RADIUS) < HALF_WIDTH + r + 20:
             continue
@@ -84,12 +94,12 @@ def landscape():
     oval(road, WHITE, outer+8)
     oval(road, (69, 73, 78), outer)
     oval(road, WHITE, inner)
-    hole = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+    hole = pygame.Surface(WORLD_SIZE, pygame.SRCALPHA)
     oval(hole, WHITE, inner-8)
     hole.blit(ground, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
     road.blit(hole, (0, 0))
     for _ in range(90000):
-        x, y = rng.randrange(SCREEN_WIDTH), rng.randrange(SCREEN_HEIGHT)
+        x, y = rng.randrange(WORLD_WIDTH), rng.randrange(WORLD_HEIGHT)
         if inner+1 < radial_offset(x, y).length() < outer-1:
             v = rng.randint(55, 84)
             road.set_at((x, y), (v, v+4, v+9))
@@ -277,7 +287,7 @@ class Game:
         self.waypoints = TRACK_WAYPOINTS
         self.game_over = False
         self.won = False
-        self.race_started = False
+        self.held_keys = {}
         self.countdown = 120  # 2 seconds at 60fps
         self.finished_positions = []
         self.background = landscape()
@@ -288,11 +298,18 @@ class Game:
 
     def handle_event(self, event):
         """Handle keyboard input."""
-        if event.type == pygame.KEYDOWN:
+        if event.type == pygame.WINDOWFOCUSLOST:
+            self.held_keys.clear()
+        elif event.type == pygame.KEYDOWN:
             if self.game_over or self.won:
                 if event.key == pygame.K_SPACE:
                     self.__init__()
                 return
+            scan = getattr(event, "scancode", None)
+            action = DRIVE_KEYS.get(event.key, DRIVE_SCANCODES.get(scan, event.key))
+            self.held_keys[scan or event.key] = action
+        elif event.type == pygame.KEYUP:
+            self.held_keys.pop(getattr(event, "scancode", None) or event.key, None)
 
     def update(self):
         """Update game state."""
@@ -303,17 +320,14 @@ class Game:
             self.countdown -= 1
             return
 
-        self.race_started = True
-
-        # Player input
-        keys = pygame.key.get_pressed()
-        if keys[pygame.K_UP] or keys[pygame.K_w]:
+        actions = self.held_keys.values()
+        if pygame.K_UP in actions:
             self.player.accelerate()
-        if keys[pygame.K_DOWN] or keys[pygame.K_s]:
+        if pygame.K_DOWN in actions:
             self.player.brake()
-        if keys[pygame.K_LEFT] or keys[pygame.K_a]:
+        if pygame.K_LEFT in actions:
             self.player.turn_left()
-        if keys[pygame.K_RIGHT] or keys[pygame.K_d]:
+        if pygame.K_RIGHT in actions:
             self.player.turn_right()
 
         # Update player
@@ -344,37 +358,17 @@ class Game:
             self.game_over = True
 
     def draw(self, surface):
+        hud = surface.subsurface((0, 0, surface.get_width(), HUD_HEIGHT))
+        world = surface.subsurface((0, HUD_HEIGHT), WORLD_SIZE)
+        self._draw_world(world)
+        self._draw_hud(hud)
+
+    def _draw_world(self, surface):
         surface.blit(self.background, (0, 0))
         for car in reversed(self.cars):
             car.draw(surface)
         x, y = round(self.player.x), round(self.player.y)-19
         pygame.draw.polygon(surface, YELLOW, [(x-6,y-8),(x+6,y-8),(x,y)])
-        self._draw_hud(surface)
-
-        # Draw game over / win
-        if self.game_over or self.won:
-            overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-            overlay.fill((0, 0, 0, 180))
-            surface.blit(overlay, (0, 0))
-
-            if self.won:
-                text = game_over_font.render("YOU WIN!", True, YELLOW)
-            else:
-                text = game_over_font.render("GAME OVER", True, RED)
-            surface.blit(text, (SCREEN_WIDTH // 2 - text.get_width() // 2,
-                                SCREEN_HEIGHT // 2 - 60))
-
-            # Show final positions
-            y_offset = SCREEN_HEIGHT // 2 + 10
-            for pos, car in enumerate(self.finished_positions):
-                color = GREEN if car.is_player else WHITE
-                pos_text = font.render(f"{pos + 1}. {car.name}", True, color)
-                surface.blit(pos_text, (SCREEN_WIDTH // 2 - 80, y_offset))
-                y_offset += 35
-
-            restart_text = font.render("Press SPACE to restart", True, WHITE)
-            surface.blit(restart_text, (SCREEN_WIDTH // 2 - restart_text.get_width() // 2,
-                                        SCREEN_HEIGHT // 2 + 165))
 
     def _draw_hud(self, surface):
         def progress(car):
@@ -384,17 +378,37 @@ class Game:
 
         position = sorted(self.cars, key=progress, reverse=True).index(self.player)+1
         lap = min(self.player.laps_completed+1, self.player.total_laps)
-        pygame.draw.rect(surface, INK, (260, 302, 380, 96), border_radius=14)
-        for x, label, value in [(330, "LAP", f"{lap} / {self.player.total_laps}"),
-                                (450, "KM/H", str(int(abs(self.player.speed)*30))),
-                                (570, "POSITION", f"{position} / {len(self.cars)}")]:
-            for y, face, color, message in [(331, small_font, YELLOW, label),
-                                            (365, font, WHITE, value)]:
-                text = face.render(message, True, color)
-                surface.blit(text, text.get_rect(center=(x,y)))
-        if self.countdown:
-            text = small_font.render(f"Start in {math.ceil(self.countdown/FPS)}    •    Arrow keys or WASD to drive", True, WHITE)
-            surface.blit(text, text.get_rect(center=(450,419)))
+        surface.fill(INK)
+        width, height = surface.get_size()
+        row = height // 2
+
+        def centered(message, face, color, x, y):
+            text = face.render(message, True, color)
+            surface.blit(text, text.get_rect(center=(x, y)))
+
+        if self.game_over or self.won:
+            centered("YOU WIN!" if self.won else "GAME OVER", font,
+                     YELLOW if self.won else RED, width // 8, row)
+            results = "    ".join(f"{i}. {car.name}"
+                                  for i, car in enumerate(self.finished_positions, 1))
+            centered(results, small_font, WHITE, width // 2, row)
+            centered("SPACE to restart", small_font, YELLOW, width * 7 // 8, row)
+            return
+
+        stats = [
+            ("LAP", f"{lap} / {self.player.total_laps}"),
+            ("KM/H", str(int(abs(self.player.speed) * 30))),
+            ("POSITION", f"{position} / {len(self.cars)}"),
+        ]
+        for i, (label, value) in enumerate(stats):
+            x = (2 * i + 1) * width // 10
+            centered(label, small_font, YELLOW, x, row - 13)
+            centered(value, font, WHITE, x, row + 12)
+            surface.fill((58, 68, 78), ((i + 1) * width // 5, 12, 1, height - 24))
+
+        status = f"START IN {math.ceil(self.countdown / FPS)}" if self.countdown else "RACING"
+        centered(status, small_font, YELLOW, width * 4 // 5, row - 12)
+        centered("Arrow keys or WASD to drive", small_font, WHITE, width * 4 // 5, row + 12)
 
 
 def main():
