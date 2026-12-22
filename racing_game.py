@@ -123,6 +123,46 @@ TRACKS = [
 ]
 
 
+def generate_track(seed):
+    """Build a reproducible loop around the fixed start grid."""
+    rng = random.Random(seed)
+    pick = rng.randint
+    while True:
+        width = pick(55, 66)
+        # Work clockwise. Each side can bow out or turn back into the infield.
+        corners = [(pick(90, 215), TOP), (410, TOP), (pick(650, 805), TOP)]
+        for side in (1, -1):
+            edge = pick(760, 822)
+            if rng.randrange(3):
+                bend = [(edge, pick(170, 260)), (pick(515, 715), pick(310, 410)),
+                        (edge, pick(495, 590))]
+            else:
+                bend = [(edge, pick(260, 440))]
+            if side == 1:
+                corners.extend(bend)
+                corners.append((pick(640, 775), pick(540, 625)))
+                center = pick(355, 545)
+                if rng.randrange(2):
+                    corners.extend([(center + 98, 620), (center + 85, pick(245, 465)),
+                                    (center - 85, pick(250, 455)), (center - 98, 620)])
+                else:
+                    corners.append((center, pick(300, 625)))
+                corners.append((pick(115, 265), pick(530, 625)))
+            else:
+                corners.extend((WORLD_WIDTH - x, y) for x, y in reversed(bend))
+
+        track = Track(f"Seed {seed}", width, rounded_loop(corners))
+        # Reject near crossings and turns too tight for the steering model.
+        if any(n.distance_to(track.normals[i-1]) > 0.31
+               for i, n in enumerate(track.normals)):
+            continue
+        path = track.path[::3]
+        gap = (2 * width + 26) ** 2
+        if all(p.distance_squared_to(q) > gap for i, p in enumerate(path)
+               for q in path[i+11:len(path)+i-10]):
+            return track
+
+
 def landscape(track):
     rng = random.Random(72)
     ground = pygame.Surface(WORLD_SIZE).convert()
@@ -382,6 +422,7 @@ class AICar(Car):
 TRIAL = "Time Trial"
 SINGLE = "Single Race"
 CUP = "Cup"
+RANDOM = "Random Track"
 POINTS = (10, 6, 4, 2)
 CONTINUE = pygame.Rect(300, 608, 300, 58)
 
@@ -403,7 +444,7 @@ class TitleMenu:
 
     def show_modes(self, choosing):
         self.choosing = choosing
-        self.options = (TRIAL, SINGLE, CUP) if choosing else ("New Game", "Exit")
+        self.options = (TRIAL, SINGLE, CUP, RANDOM) if choosing else ("New Game", "Exit")
         self.selected = 0
         self.buttons = [pygame.Rect(49, 335 + i * 70, 235, 54)
                         for i in range(len(self.options))]
@@ -432,7 +473,7 @@ class TitleMenu:
             pygame.draw.rect(surface, YELLOW if active else WHITE, button, 2, border_radius=5)
             label(surface, self.options[i].upper(), font, INK if active else WHITE, *button.center)
         if self.choosing:
-            label(surface, "ESC   /   BACK", small_font, WHITE, 166, 564)
+            label(surface, "ESC   /   BACK", small_font, WHITE, 166, 635)
 
 
 class Championship:
@@ -461,9 +502,10 @@ class RaceMenu:
         laps = (5, 7, 10)
         if mode == TRIAL:
             laps += (None,)
-        self.choices = [range(len(self.tracks)), laps, (1, 2, 3)]
+        opponents = (0, 1, 2, 3) if mode == RANDOM else (1, 2, 3)
+        self.choices = [range(len(self.tracks)), laps, opponents]
         self.values = [0, laps[0], 3]
-        self.fields = {TRIAL: [0, 1], SINGLE: [0, 1, 2], CUP: [1, 2]}[mode]
+        self.fields = {TRIAL: [0, 1], SINGLE: [0, 1, 2], CUP: [1, 2], RANDOM: [1, 2]}[mode]
         self.selected = self.fields[0]
         self.rows = {field: pygame.Rect(500, 220 + i * 76, 340, 62)
                      for i, field in enumerate(self.fields)}
@@ -508,9 +550,10 @@ class RaceMenu:
         label(self.mode.upper(), self.title, WHITE, 450, 138)
         track, laps, opponents = self.values
         surface.blit(self.tracks[track].prepare().preview, (60, 220))
-        difficulty = ("Easy", "Intermediate", "Advanced", "Expert")[track]
-        label(f"Track {track + 1} of {len(self.tracks)}   /   {difficulty}",
-              small_font, YELLOW, 258, 552)
+        if self.mode != RANDOM:
+            difficulty = ("Easy", "Intermediate", "Advanced", "Expert")[track]
+            label(f"Track {track + 1} of {len(self.tracks)}   /   {difficulty}",
+                  small_font, YELLOW, 258, 552)
         options = [("TRACK", self.tracks[track].name), ("LAPS", "Infinite" if laps is None else str(laps)),
                    ("OPPONENTS", str(opponents))]
         if self.mode == CUP:
@@ -537,7 +580,102 @@ class RaceMenu:
         pygame.draw.rect(surface, YELLOW, self.start, border_radius=8)
         label("START RACE", font, INK, *self.start.center)
         label("Arrow keys or WASD to adjust     /     Enter to start     /     Esc to go back",
-              small_font, WHITE, 450, 600)
+              small_font, WHITE, 450, 650)
+
+
+class RandomMenu(RaceMenu):
+    def __init__(self):
+        super().__init__(RANDOM)
+        self.seed_box = pygame.Rect(60, 542, 230, 52)
+        self.copy_button = pygame.Rect(300, 542, 156, 52)
+        self.generate_button = pygame.Rect(500, 377, 340, 62)
+        self.editing = False
+        self.generate()
+
+    def generate(self, seed=None):
+        self.seed = seed if seed is not None else random.randrange(10000000, 100000000)
+        self.tracks = [generate_track(self.seed)]
+        self.editing = False
+        self.message = "Click the seed to edit or paste"
+
+    def apply_seed(self):
+        if not self.editing:
+            return True
+        if not self.draft:
+            self.message = "Enter up to 9 digits"
+            return False
+        self.generate(int(self.draft))
+        return True
+
+    def clipboard(self, paste=False):
+        try:
+            if not pygame.scrap.get_init():
+                pygame.scrap.init()
+            if paste:
+                data = pygame.scrap.get(pygame.SCRAP_TEXT) or pygame.scrap.get("UTF8_STRING") or b""
+                value = data.decode("ascii").replace("\x00", "").strip()
+                if not value.isdigit() or len(value) > 9:
+                    self.message = "Paste a seed of 1 to 9 digits"
+                    return
+                self.generate(int(value))
+            elif self.apply_seed():
+                pygame.scrap.put(pygame.SCRAP_TEXT, str(self.seed).encode() + b"\x00")
+                self.message = "Seed copied"
+        except (pygame.error, UnicodeError):
+            self.message = "Clipboard unavailable. Use the digits shown."
+
+    def handle_event(self, event):
+        if event.type == pygame.KEYDOWN:
+            if getattr(event, "mod", 0) & (pygame.KMOD_CTRL | pygame.KMOD_META):
+                if event.key in (pygame.K_c, pygame.K_v):
+                    self.clipboard(event.key == pygame.K_v)
+                return False
+            if self.editing:
+                if event.key == pygame.K_RETURN:
+                    self.apply_seed()
+                elif event.key == pygame.K_BACKSPACE:
+                    self.draft = self.draft[:-1]
+                elif event.key == pygame.K_ESCAPE:
+                    self.editing = False
+                    self.message = "Click the seed to edit or paste"
+                elif getattr(event, "unicode", "").isdecimal() and len(self.draft) < 9:
+                    self.draft += event.unicode
+                return False
+            if event.key == pygame.K_g:
+                self.generate()
+                return False
+            if event.key == pygame.K_TAB:
+                self.begin_edit()
+                return False
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.seed_box.collidepoint(event.pos):
+                self.begin_edit()
+                return False
+            if self.generate_button.collidepoint(event.pos):
+                self.generate()
+                return False
+            if self.copy_button.collidepoint(event.pos):
+                self.clipboard()
+                return False
+            if self.editing and not self.apply_seed():
+                return False
+        return super().handle_event(event)
+
+    def begin_edit(self):
+        self.editing = True
+        self.draft = ""
+        self.message = "Enter to preview    /    Esc to cancel"
+
+    def draw(self, surface):
+        super().draw(surface)
+        for rect, text in [(self.generate_button, "GENERATE TRACK  [G]"),
+                           (self.copy_button, "COPY SEED")]:
+            pygame.draw.rect(surface, (35, 46, 58), rect, border_radius=8)
+            label(surface, text, small_font, YELLOW, *rect.center)
+        pygame.draw.rect(surface, YELLOW if self.editing else WHITE, self.seed_box, 2, 8)
+        value = self.draft + "|" if self.editing else str(self.seed)
+        label(surface, f"SEED   {value}", font, WHITE, *self.seed_box.center)
+        label(surface, self.message, small_font, WHITE, 258, 614)
 
 
 class Game:
@@ -829,7 +967,7 @@ class Game:
             status = "FINISHED"
         centered(status, small_font, YELLOW, status_x, row - 12)
         hint = "Waiting for rivals" if self.player.finished else "Arrows / WASD"
-        if self.cup and (self.won or self.game_over):
+        if self.menu.mode == RANDOM or (self.cup and (self.won or self.game_over)):
             hint = self.track.name
         centered(hint, small_font, WHITE, status_x, row + 12)
 
@@ -837,6 +975,7 @@ class Game:
 def main():
     title = TitleMenu()
     setups = {mode: RaceMenu(mode) for mode in (TRIAL, SINGLE, CUP)}
+    setups[RANDOM] = RandomMenu()
     current = title
     while True:
         clock.tick(FPS)
@@ -854,7 +993,8 @@ def main():
                     if choice == CUP:
                         current.values[0] = 0
             elif isinstance(current, RaceMenu):
-                if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                if (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
+                        and not getattr(current, "editing", False)):
                     current = title
                 elif current.handle_event(event):
                     current = Game(current)
