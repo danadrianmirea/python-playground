@@ -22,10 +22,10 @@ Setup
 Storage
   The session file contains unencrypted OAuth tokens in a private directory
   under XDG_CONFIG_HOME (default ~/.config/twitchpick, file permissions 0600).
-  Saved category and streamer exclusions live in exclusions.json there.
+  Saved category and streamer exclusions live in exclusions.json beside this script.
   Exclusions apply only in browse mode; followers mode shows all live follows.
   --forget removes the local session. To revoke access, disconnect the app at
-  https://www.twitch.tv/settings/connections. Saved exclusions are local.
+  https://www.twitch.tv/settings/connections. Sync exclusions through Git.
 
 How results work
   Twitch returns popular channels first. The picker scans pages, filters
@@ -62,8 +62,8 @@ except ImportError:
     curses = None
 
 HOME = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "twitchpick"
-SESSION, EXCLUDES = HOME / "session.json", HOME / "exclusions.json"
-LEGACY_HIDDEN = HOME / "hidden.json"
+SESSION = HOME / "session.json"
+EXCLUDES = Path(__file__).resolve().with_name("exclusions.json")
 AUTH = "https://id.twitch.tv/oauth2/"
 HELIX = "https://api.twitch.tv/helix/"
 SCOPE = "user:read:follows"
@@ -100,15 +100,22 @@ def save(path, data):
     HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
     if HOME.is_symlink() or HOME.stat().st_uid != os.getuid() or HOME.stat().st_mode & 0o077:
         raise RuntimeError(f"Check directory owner and set private permissions (0700) on {HOME}")
-    with tempfile.NamedTemporaryFile("w", dir=HOME, delete=False) as f:
+    write_json(path, data)
+
+
+def write_json(path, data):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as f:
         json.dump(data, f, indent=2)
+    if path == EXCLUDES and path.exists():
+        os.chmod(f.name, path.stat().st_mode & 0o666)
     os.replace(f.name, path)
 
 
 def load_exclusions():
-    data = load(EXCLUDES, None)
-    if data is None:
-        data = {"categories": load(LEGACY_HIDDEN, []), "streamers": []}
+    try:
+        data = json.loads(EXCLUDES.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {}
     if not isinstance(data, dict):
         raise RuntimeError(f"Expected a JSON object in {EXCLUDES}")
 
@@ -126,7 +133,7 @@ def load_exclusions():
 
 
 def save_exclusions(categories, streamers):
-    save(EXCLUDES, {
+    write_json(EXCLUDES, {
         "categories": sorted(categories.values()),
         "streamers": sorted(streamers.values()),
     })
