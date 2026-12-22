@@ -65,6 +65,17 @@ def oval(surface, color, radius):
         pygame.draw.circle(surface, color, (x, MID), radius)
 
 
+def road_mask():
+    """Use the same two ovals as the asphalt, excluding the painted kerbs."""
+    surface = pygame.Surface(WORLD_SIZE, pygame.SRCALPHA)
+    oval(surface, WHITE, RADIUS + HALF_WIDTH)
+    oval(surface, (0, 0, 0, 0), RADIUS - HALF_WIDTH)
+    return pygame.mask.from_surface(surface)
+
+
+ROAD_MASK = road_mask()
+
+
 def landscape():
     rng = random.Random(72)
     ground = pygame.Surface(WORLD_SIZE).convert()
@@ -171,6 +182,7 @@ class Car:
         self.finished = False
         self.finish_time = 0
         self.race_time = 0
+
     def accelerate(self):
         self.speed = min(self.speed + self.acceleration, self.max_speed)
 
@@ -204,16 +216,7 @@ class Car:
         self.x += math.cos(self.angle) * self.speed
         self.y += math.sin(self.angle) * self.speed
 
-        # Slide along either edge. A bounding circle keeps the wings inside
-        # even while rotating or reversing against a kerb.
-        offset = radial_offset(self.x, self.y)
-        distance = offset.length()
-        clearance = HALF_WIDTH - 25
-        limit = max(RADIUS-clearance, min(RADIUS+clearance, distance))
-        if limit != distance:
-            normal = offset.normalize()
-            self.x, self.y = Vector(self.x, self.y) + normal * (limit-distance)
-            self.speed *= 0.94
+        self._resolve_track_contact()
 
         target = track_waypoints[self.current_waypoint]
         if self.current_waypoint == 0:
@@ -226,8 +229,33 @@ class Car:
         elif target.distance_to((self.x, self.y)) < 80:
             self.current_waypoint = (self.current_waypoint+1) % len(track_waypoints)
 
+    def _rotated_sprite(self):
+        return pygame.transform.rotozoom(self.sprite, -math.degrees(self.angle), 1)
+
+    def _resolve_track_contact(self):
+        offset = radial_offset(self.x, self.y)
+        deviation = offset.length() - RADIUS
+        # The sprite's half-diagonal is only a quick rejection test.
+        if abs(deviation) < HALF_WIDTH - 27:
+            return
+
+        sprite = self._rotated_sprite()
+        mask = pygame.mask.from_surface(sprite)
+        area = mask.count()
+        rect = sprite.get_rect(center=(round(self.x), round(self.y)))
+        if ROAD_MASK.overlap_area(mask, rect.topleft) == area:
+            return
+
+        # Keep tangential movement and push only the overlapping pixels clear.
+        inward = offset.normalize() * (-1 if deviation > 0 else 1)
+        while ROAD_MASK.overlap_area(mask, rect.topleft) < area:
+            self.x += inward.x
+            self.y += inward.y
+            rect.center = round(self.x), round(self.y)
+        self.speed *= 0.94
+
     def draw(self, surface):
-        sprite = pygame.transform.rotozoom(self.sprite, -math.degrees(self.angle), 1)
+        sprite = self._rotated_sprite()
         surface.blit(sprite, sprite.get_rect(center=(round(self.x), round(self.y))))
 
 
