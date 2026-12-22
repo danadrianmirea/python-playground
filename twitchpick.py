@@ -11,7 +11,7 @@ Examples
   python3 twitchpick.py --unhide "Just Chatting"
 
 Setup
-  Install Streamlink and mpv for playback. Browsing uses only Python.
+  Install Streamlink and mpv (or VLC with --player vlc) for playback. Browsing uses only Python.
   Register your own Public client at https://dev.twitch.tv/console/apps
   (Twitch requires 2FA). Use a unique name, a suitable category and
   http://localhost:3000 for the redirect URL. Copy the Client ID from Manage.
@@ -67,6 +67,7 @@ LEGACY_HIDDEN = HOME / "hidden.json"
 AUTH = "https://id.twitch.tv/oauth2/"
 HELIX = "https://api.twitch.tv/helix/"
 SCOPE = "user:read:follows"
+DEFAULT_PLAYER = "mpv"  # Streamlink player: "mpv" or "vlc"
 QUALITY = "720p60"
 QUALITY_STEPS = ("160p", "360p", "480p", "720p", "720p60", "1080p", "1080p60", "1440p60", "2160p60")
 
@@ -390,7 +391,7 @@ class Prefetcher:
 
 def stream_command(row, args):
     url = "https://www.twitch.tv/" + row["user_login"]
-    command = ["streamlink", "--player", "mpv"]
+    command = ["streamlink", "--player", args.player]
     if re.fullmatch(r"[0-9]+p[0-9]*", args.quality):
         # With lower variants excluded, "worst" is the closest upgrade.
         command.extend(["--stream-sorting-excludes", f"<{args.quality}"])
@@ -420,10 +421,13 @@ def launch(row, args):
     url = command[-2]
     if args.demo:
         return "Demo only • " + shlex.join(command), True
-    if not all(shutil.which(exe) for exe in ("streamlink", "mpv")):
-        return "Install streamlink and mpv on your PATH to play " + url, False
+    env = os.environ.copy()
+    env["PATH"] = env.get("PATH", os.defpath) + os.pathsep + str(Path.home() / ".local/bin")
+    for exe in ("streamlink", args.player):
+        if not shutil.which(exe, path=env["PATH"]):
+            return f"Cannot find {exe} on PATH. Install {exe} to play {url}", False
     try:
-        proc = subprocess.Popen(command,
+        proc = subprocess.Popen(command, env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as err:
@@ -734,6 +738,10 @@ def main():
     parser.add_argument("-us", "--unhide-streamer", action="append", default=[], metavar="STREAMER", help="remove a hidden streamer and exit")
     parser.add_argument("-hd", "--hidden", action="store_true", help="show saved exclusions and exit")
     parser.add_argument("-p", "--pages", type=int, default=125, help="pause after this many API pages to ask before continuing")
+    parser.add_argument(
+        "--player", choices=("mpv", "vlc"), type=str.lower, default=DEFAULT_PLAYER,
+        help="Player for Streamlink (default: %(default)s)",
+    )
     parser.add_argument(
         "-q", "--quality", default=QUALITY,
         help=f"Prefer this quality (default: {QUALITY}), then the next higher "
