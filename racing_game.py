@@ -33,9 +33,11 @@ RED = (252, 50, 45)
 GREEN = (126, 238, 120)
 YELLOW = (255, 219, 69)
 INK = (20, 27, 35)
+PLAYER_MARK = (198, 255, 54)
 font = pygame.font.Font(None, 36)
 start_font = pygame.font.Font(None, 116)
 small_font = pygame.font.Font(None, 24)
+marker_font = pygame.font.Font(None, 19)
 clock = pygame.time.Clock()
 
 Vector = pygame.Vector2
@@ -313,7 +315,31 @@ class Car:
 
     def draw(self, surface):
         sprite = self._rotated_sprite()
-        surface.blit(sprite, sprite.get_rect(center=(round(self.x), round(self.y))))
+        rect = sprite.get_rect(center=(round(self.x), round(self.y)))
+        if self.is_player:
+            # Outline the rotated silhouette without enlarging the collision mask.
+            outline = pygame.mask.from_surface(sprite).outline()
+            points = [(rect.x + x, rect.y + y) for x, y in outline]
+            pygame.draw.lines(surface, INK, True, points, 7)
+            pygame.draw.lines(surface, PLAYER_MARK, True, points, 5)
+        surface.blit(sprite, rect)
+        if self.is_player:
+            self._draw_marker(surface, rect)
+
+    def _draw_marker(self, surface, rect):
+        # Keep the pointer clear of the wings and flip it near the top edge.
+        above = rect.top >= 26
+        direction = 1 if above else -1
+        x = rect.centerx
+        tip = rect.top - 4 if above else rect.bottom + 4
+        base = tip - direction * 5
+        tag = pygame.Rect(0, 0, 24, 16)
+        tag.center = (x, base - direction * 8)
+        tag.clamp_ip(surface.get_rect())
+        pygame.draw.rect(surface, PLAYER_MARK, tag, border_radius=4)
+        pygame.draw.polygon(surface, PLAYER_MARK, [(x-4, base), (x+4, base), (x, tip)])
+        text = marker_font.render("P1", True, INK)
+        surface.blit(text, text.get_rect(center=tag.center))
 
 
 class AICar(Car):
@@ -735,10 +761,10 @@ class Game:
 
     def _draw_world(self, surface):
         surface.blit(self.background, (0, 0))
-        for car in reversed(self.cars):
-            car.draw(surface)
-        x, y = round(self.player.x), round(self.player.y)-19
-        pygame.draw.polygon(surface, YELLOW, [(x-6,y-8),(x+6,y-8),(x,y)])
+        for car in self.cars:
+            if car is not self.player:
+                car.draw(surface)
+        self.player.draw(surface)
 
     def _draw_hud(self, surface):
         def progress(car):
