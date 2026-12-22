@@ -34,6 +34,7 @@ GREEN = (126, 238, 120)
 YELLOW = (255, 219, 69)
 INK = (20, 27, 35)
 font = pygame.font.Font(None, 36)
+start_font = pygame.font.Font(None, 116)
 small_font = pygame.font.Font(None, 24)
 clock = pygame.time.Clock()
 
@@ -288,7 +289,8 @@ class Game:
         self.game_over = False
         self.won = False
         self.held_keys = {}
-        self.countdown = 120  # 2 seconds at 60fps
+        self.countdown = 3 * FPS
+        self.go_frames = 0
         self.finished_positions = []
         self.background = landscape()
         self.player = Car(*GRID[0], RED, is_player=True)
@@ -318,7 +320,11 @@ class Game:
 
         if self.countdown > 0:
             self.countdown -= 1
-            return
+            if self.countdown:
+                return
+            self.go_frames = FPS * 3 // 4
+        elif self.go_frames:
+            self.go_frames -= 1
 
         actions = self.held_keys.values()
         if pygame.K_UP in actions:
@@ -362,6 +368,19 @@ class Game:
         world = surface.subsurface((0, HUD_HEIGHT), WORLD_SIZE)
         self._draw_world(world)
         self._draw_hud(hud)
+        if self.countdown or self.go_frames:
+            self._draw_start_overlay(surface)
+
+    def _draw_start_overlay(self, surface):
+        center = surface.get_rect().center
+        label = str(math.ceil(self.countdown / FPS)) if self.countdown else "GO!"
+        color = YELLOW if self.countdown else GREEN
+        pygame.draw.circle(surface, INK, center, 92)
+        pygame.draw.circle(surface, color, center, 86, 4)
+        text = start_font.render(label, True, color)
+        bounds = text.get_bounding_rect()
+        surface.blit(text, bounds.move(center[0] - bounds.centerx,
+                                       center[1] - bounds.centery), bounds)
 
     def _draw_world(self, surface):
         surface.blit(self.background, (0, 0))
@@ -406,7 +425,7 @@ class Game:
             centered(value, font, WHITE, x, row + 12)
             surface.fill((58, 68, 78), ((i + 1) * width // 5, 12, 1, height - 24))
 
-        status = f"START IN {math.ceil(self.countdown / FPS)}" if self.countdown else "RACING"
+        status = "GET READY" if self.countdown else "RACING"
         centered(status, small_font, YELLOW, width * 4 // 5, row - 12)
         centered("Arrow keys or WASD to drive", small_font, WHITE, width * 4 // 5, row + 12)
 
