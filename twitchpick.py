@@ -389,6 +389,12 @@ class Prefetcher:
             return None
 
 
+def picker_title(args):
+    mode = "Browse Twitch" if args.browse else "Live follows"
+    player = "VLC" if args.player == "vlc" else args.player
+    return f"{mode}  •  Player: {player}"
+
+
 def stream_command(row, args):
     url = "https://www.twitch.tv/" + row["user_login"]
     command = ["streamlink", "--player", args.player]
@@ -511,7 +517,7 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers,
             height, cols = stdscr.getmaxyx()
             view_h = max(1, height - 4)
             stdscr.erase()
-            title = ("Live follows" if not args.browse else "Browse Twitch")
+            title = picker_title(args)
             title += f"  •  ← Quality: {args.quality} →  •  most viewers first"
             _put(stdscr, 0, 1, title, head_attr)
             _put(stdscr, 1, 0, "    # VIEWERS   CHANNEL              GAME                    TITLE", curses.A_BOLD)
@@ -784,7 +790,7 @@ def main():
     if args.demo:
         print("Offline preview • fictional channels", file=sys.stderr)
     if not args.list:
-        print("Live follows" if not args.browse else "Browse Twitch", " •  most viewers first")
+        print(picker_title(args), " •  most viewers first")
         if hidden:
             print("Excluded categories •", ", ".join(sorted(hidden.values())))
         if streamers:
