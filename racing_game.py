@@ -156,6 +156,12 @@ def formula_car(color):
     return sprite
 
 
+def format_time(milliseconds):
+    minutes, remainder = divmod(milliseconds, 60000)
+    seconds, millis = divmod(remainder, 1000)
+    return f"{minutes:02d}:{seconds:02d}.{millis // 10:02d}"
+
+
 class Car:
     """A race car."""
 
@@ -180,7 +186,8 @@ class Car:
         self.laps_completed = 0
         self.total_laps = 3
         self.finished = False
-        self.finish_time = 0
+        self.started_at = None
+        self.lap_started_at = 0
         self.race_time = 0
 
     def accelerate(self):
@@ -202,7 +209,10 @@ class Car:
         if self.finished:
             return
 
-        self.race_time += 1
+        now = pygame.time.get_ticks()
+        if self.started_at is None:
+            self.started_at = now
+        self.race_time = now - self.started_at
 
         # Apply friction
         if abs(self.speed) < self.friction:
@@ -225,7 +235,8 @@ class Car:
                 self.current_waypoint = 1
                 if self.laps_completed == self.total_laps:
                     self.finished = True
-                    self.finish_time = self.race_time
+                else:
+                    self.lap_started_at = self.race_time
         elif target.distance_to((self.x, self.y)) < 80:
             self.current_waypoint = (self.current_waypoint+1) % len(track_waypoints)
 
@@ -433,12 +444,16 @@ class Game:
             text = face.render(message, True, color)
             surface.blit(text, text.get_rect(center=(x, y)))
 
+        lap_time = format_time(self.player.race_time - self.player.lap_started_at)
+        total_time = format_time(self.player.race_time)
         if self.game_over or self.won:
             centered("YOU WIN!" if self.won else "GAME OVER", font,
                      YELLOW if self.won else RED, width // 8, row)
             results = "    ".join(f"{i}. {car.name}"
                                   for i, car in enumerate(self.finished_positions, 1))
-            centered(results, small_font, WHITE, width // 2, row)
+            centered(results, small_font, WHITE, width // 2, row - 12)
+            centered(f"Lap  {lap_time}      Total  {total_time}", small_font,
+                     YELLOW, width // 2, row + 12)
             centered("SPACE to restart", small_font, YELLOW, width * 7 // 8, row)
             return
 
@@ -446,16 +461,24 @@ class Game:
             ("LAP", f"{lap} / {self.player.total_laps}"),
             ("KM/H", str(int(abs(self.player.speed) * 30))),
             ("POSITION", f"{position} / {len(self.cars)}"),
+            ("LAP TIME", lap_time),
+            ("TOTAL TIME", total_time),
         ]
-        for i, (label, value) in enumerate(stats):
-            x = (2 * i + 1) * width // 10
+        # Give the two timers more space than the short race stats.
+        left = 0
+        for (label, value), percent in zip(stats, (12, 12, 12, 17, 17)):
+            right = left + width * percent // 100
+            x = (left + right) // 2
             centered(label, small_font, YELLOW, x, row - 13)
             centered(value, font, WHITE, x, row + 12)
-            surface.fill((58, 68, 78), ((i + 1) * width // 5, 12, 1, height - 24))
+            surface.fill((58, 68, 78), (right, 12, 1, height - 24))
+            left = right
+
+        status_x = (left + width) // 2
 
         status = "GET READY" if self.countdown else "RACING"
-        centered(status, small_font, YELLOW, width * 4 // 5, row - 12)
-        centered("Arrow keys or WASD to drive", small_font, WHITE, width * 4 // 5, row + 12)
+        centered(status, small_font, YELLOW, status_x, row - 12)
+        centered("Arrow keys or WASD to drive", small_font, WHITE, status_x, row + 12)
 
 
 def main():
