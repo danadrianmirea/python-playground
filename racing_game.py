@@ -391,9 +391,16 @@ class Car:
 class AICar(Car):
     """AI-controlled car."""
 
-    def __init__(self, x, y, color, name, start_angle=0):
+    # Top speed multiplier and acceleration per frame.
+    PACE = {"Hard": (1.0, 0.15), "Medium": (0.98, 0.148), "Easy": (0.96, 0.146)}
+
+    def __init__(self, x, y, color, name, start_angle=0, *, difficulty="Hard", base_speed=None):
         super().__init__(x, y, color, name, is_player=False, start_angle=start_angle)
-        self.max_speed = 5.5 + random.uniform(0.3, 0.8)
+        self.difficulty = difficulty
+        speed_factor, self.acceleration = self.PACE[difficulty]
+        if base_speed is None:
+            base_speed = 5.5 + random.uniform(0.3, 0.8)
+        self.max_speed = base_speed * speed_factor
         self.steering_noise = random.uniform(-0.005, 0.005)
 
     def update_ai(self, waypoints):
@@ -708,10 +715,17 @@ class Game:
         self.background = self.track.background
         self.player = Car(*GRID[0], RED, is_player=True)
         self.cars = [self.player]
-        rivals = [((255, 157, 30), "Blaze"), ((30, 218, 248), "Storm"),
-                  ((182, 101, 255), "Shadow")]
-        for i, (color, name) in enumerate(rivals[:opponents], 1):
-            self.cars.append(AICar(*GRID[i], color, name))
+        # Add rivals in descending difficulty as the opponent count increases.
+        rivals = [
+            ((255, 157, 30), "Blaze", "Hard"),
+            ((30, 218, 248), "Storm", "Medium"),
+            ((182, 101, 255), "Shadow", "Easy"),
+        ]
+        # Share the speed roll so random variation cannot outweigh the small pace gaps.
+        base_speed = 5.5 + random.uniform(0.3, 0.8)
+        for i, (color, name, difficulty) in enumerate(rivals[:opponents], 1):
+            self.cars.append(AICar(*GRID[i], color, name, difficulty=difficulty,
+                                   base_speed=base_speed))
         for car in self.cars:
             car.total_laps = laps
             car.turn_speed = 0.04 + (78 - self.track.width) * 0.0025
