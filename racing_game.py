@@ -226,7 +226,7 @@ class Car:
         self.sprite = formula_car(color)
         self.current_waypoint = 1
         self.laps_completed = 0
-        self.total_laps = 3
+        self.total_laps = 5
         self.finished = False
         self.started_at = None
         self.lap_started_at = 0
@@ -432,9 +432,12 @@ class RaceMenu:
     def __init__(self, mode=SINGLE):
         self.mode = mode
         self.tracks = TRACKS
-        self.values = [0, 3, 3]
-        self.limits = [(0, len(self.tracks) - 1), (1, 99), (0, 3)]
-        self.fields = {TRIAL: [0], SINGLE: [0, 1, 2], CUP: [1, 2]}[mode]
+        laps = (5, 7, 10)
+        if mode == TRIAL:
+            laps += (None,)
+        self.choices = [range(len(self.tracks)), laps, (1, 2, 3)]
+        self.values = [0, laps[0], 3]
+        self.fields = {TRIAL: [0, 1], SINGLE: [0, 1, 2], CUP: [1, 2]}[mode]
         self.selected = self.fields[0]
         self.rows = {field: pygame.Rect(500, 220 + i * 76, 340, 62)
                      for i, field in enumerate(self.fields)}
@@ -442,8 +445,10 @@ class RaceMenu:
         self.title = pygame.font.Font(None, 68)
 
     def adjust(self, step):
-        low, high = self.limits[self.selected]
-        self.values[self.selected] = max(low, min(high, self.values[self.selected] + step))
+        choices = self.choices[self.selected]
+        index = choices.index(self.values[self.selected]) + step
+        if 0 <= index < len(choices):
+            self.values[self.selected] = choices[index]
 
     def handle_event(self, event):
         if event.type == pygame.KEYDOWN:
@@ -480,14 +485,14 @@ class RaceMenu:
         difficulty = ("Easy", "Intermediate", "Advanced", "Expert")[track]
         label(f"Track {track + 1} of {len(self.tracks)}   /   {difficulty}",
               small_font, YELLOW, 258, 552)
-        options = [("TRACK", self.tracks[track].name), ("LAPS", str(laps)),
+        options = [("TRACK", self.tracks[track].name), ("LAPS", "Infinite" if laps is None else str(laps)),
                    ("OPPONENTS", str(opponents))]
         if self.mode == CUP:
             label("All four tracks in order", font, WHITE, 670, 397)
             label("Points per race    10 / 6 / 4 / 2", small_font, YELLOW, 670, 428)
         elif self.mode == TRIAL:
-            label("Solo   /   Unlimited laps", font, WHITE, 670, 355)
-            label("Beat your best lap. Esc to pause.", small_font, YELLOW, 670, 394)
+            label("Solo time trial", font, WHITE, 670, 397)
+            label("Beat your best lap. Esc to pause.", small_font, YELLOW, 670, 428)
         for i, rect in self.rows.items():
             name, value = options[i]
             pygame.draw.rect(surface, (35, 46, 58), rect, border_radius=8)
@@ -495,12 +500,12 @@ class RaceMenu:
                 pygame.draw.rect(surface, YELLOW, rect, 2, border_radius=8)
             label(name, small_font, YELLOW, rect.centerx, rect.centery - 12)
             label(value, font, WHITE, rect.centerx, rect.centery + 12)
-            low, high = self.limits[i]
+            low, high = self.choices[i][0], self.choices[i][-1]
             if low != high:
                 muted = (98, 112, 126)
-                label("<", font, WHITE if self.values[i] > low else muted,
+                label("<", font, WHITE if self.values[i] != low else muted,
                       rect.left + 27, rect.centery)
-                label(">", font, WHITE if self.values[i] < high else muted,
+                label(">", font, WHITE if self.values[i] != high else muted,
                       rect.right - 27, rect.centery)
 
         pygame.draw.rect(surface, YELLOW, self.start, border_radius=8)
@@ -519,7 +524,7 @@ class Game:
         if menu.mode == CUP:
             self.cup = championship or Championship()
         elif menu.mode == TRIAL:
-            laps, opponents = None, 0
+            opponents = 0
         self.track = menu.tracks[track].prepare()
         self.waypoints = self.track.waypoints
         self.game_over = False
@@ -761,7 +766,8 @@ class Game:
         lap_time = format_time(self.player.race_time - self.player.lap_started_at)
         total_time = format_time(self.player.race_time)
         if not self.cup and (self.game_over or self.won):
-            centered("YOU WIN!" if self.won else "GAME OVER", font,
+            result = "YOU WIN!" if self.won else "GAME OVER"
+            centered("TIME TRIAL" if self.menu.mode == TRIAL else result, font,
                      YELLOW if self.won else RED, width // 8, row)
             results = "    ".join(f"{i}. {car.name}"
                                   for i, car in enumerate(self.finished_positions, 1))
