@@ -320,31 +320,150 @@ class AICar(Car):
             self.brake()
 
 
+class RaceMenu:
+    """Keep race settings between visits to the menu."""
+
+    def __init__(self):
+        self.background = landscape()
+        self.preview = pygame.transform.smoothscale(self.background, (396, 308))
+        self.tracks = [("Park Oval", TRACK_WAYPOINTS)]
+        self.values = [0, 3, 3]
+        self.limits = [(0, len(self.tracks) - 1), (1, 99), (0, 3)]
+        self.selected = 1
+        self.rows = [pygame.Rect(500, 220 + i * 76, 340, 62) for i in range(3)]
+        self.start = pygame.Rect(500, 464, 340, 64)
+        self.title = pygame.font.Font(None, 68)
+
+    def adjust(self, step):
+        low, high = self.limits[self.selected]
+        self.values[self.selected] = max(low, min(high, self.values[self.selected] + step))
+
+    def handle_event(self, event):
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                return True
+            if event.key in (pygame.K_UP, pygame.K_w, pygame.K_DOWN, pygame.K_s):
+                step = -1 if event.key in (pygame.K_UP, pygame.K_w) else 1
+                self.selected = (self.selected + step) % len(self.rows)
+            elif event.key in (pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d):
+                self.adjust(-1 if event.key in (pygame.K_LEFT, pygame.K_a) else 1)
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.start.collidepoint(event.pos):
+                return True
+            for i, rect in enumerate(self.rows):
+                if rect.collidepoint(event.pos):
+                    self.selected = i
+                    if event.pos[0] >= rect.right - 54:
+                        self.adjust(1)
+                    elif event.pos[0] < rect.left + 54:
+                        self.adjust(-1)
+        return False
+
+    def draw(self, surface):
+        surface.fill(INK)
+
+        def label(message, face, color, x, y):
+            text = face.render(message, True, color)
+            surface.blit(text, text.get_rect(center=(x, y)))
+
+        label("RACE SETUP", self.title, WHITE, 450, 138)
+        surface.blit(self.preview, (60, 220))
+        track, laps, opponents = self.values
+        options = [("TRACK", self.tracks[track][0]), ("LAPS", str(laps)),
+                   ("OPPONENTS", str(opponents))]
+        for i, (rect, (name, value)) in enumerate(zip(self.rows, options)):
+            pygame.draw.rect(surface, (35, 46, 58), rect, border_radius=8)
+            if self.selected == i:
+                pygame.draw.rect(surface, YELLOW, rect, 2, border_radius=8)
+            label(name, small_font, YELLOW, rect.centerx, rect.centery - 12)
+            label(value, font, WHITE, rect.centerx, rect.centery + 12)
+            low, high = self.limits[i]
+            if low != high:
+                muted = (98, 112, 126)
+                label("<", font, WHITE if self.values[i] > low else muted,
+                      rect.left + 27, rect.centery)
+                label(">", font, WHITE if self.values[i] < high else muted,
+                      rect.right - 27, rect.centery)
+
+        pygame.draw.rect(surface, YELLOW, self.start, border_radius=8)
+        label("START RACE", font, INK, *self.start.center)
+        label("Arrow keys or WASD to adjust     /     Enter to start     /     Esc to pause",
+              small_font, WHITE, 450, 600)
+
+
 class Game:
     """Main game class."""
 
-    def __init__(self):
-        self.waypoints = TRACK_WAYPOINTS
+    def __init__(self, menu):
+        self.menu = menu
+        track, laps, opponents = menu.values
+        self.waypoints = menu.tracks[track][1]
         self.game_over = False
         self.won = False
         self.held_keys = {}
+        self.paused_at = None
+        self.pause_choice = 0
         self.countdown = 3 * FPS
         self.go_frames = 0
         self.finished_positions = []
-        self.background = landscape()
+        self.background = menu.background
         self.player = Car(*GRID[0], RED, is_player=True)
-        self.cars = [self.player, AICar(*GRID[1], (255, 157, 30), "Blaze"),
-                     AICar(*GRID[2], (30, 218, 248), "Storm"),
-                     AICar(*GRID[3], (182, 101, 255), "Shadow")]
+        self.cars = [self.player]
+        rivals = [((255, 157, 30), "Blaze"), ((30, 218, 248), "Storm"),
+                  ((182, 101, 255), "Shadow")]
+        for i, (color, name) in enumerate(rivals[:opponents], 1):
+            self.cars.append(AICar(*GRID[i], color, name))
+        for car in self.cars:
+            car.total_laps = laps
+
+    def _pause_buttons(self):
+        x, y = screen.get_rect().center
+        return (pygame.Rect(x - 150, y - 25, 300, 50),
+                pygame.Rect(x - 150, y + 39, 300, 50))
+
+    def _resume(self):
+        duration = pygame.time.get_ticks() - self.paused_at
+        for car in self.cars:
+            if car.started_at is not None and not car.finished:
+                car.started_at += duration
+        self.paused_at = None
+
+    def _handle_pause(self, event):
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_UP, pygame.K_DOWN, pygame.K_w, pygame.K_s):
+                self.pause_choice = 1 - self.pause_choice
+            elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                if self.pause_choice == 1:
+                    return True
+                self._resume()
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            resume, exit_button = self._pause_buttons()
+            if exit_button.collidepoint(event.pos):
+                return True
+            if resume.collidepoint(event.pos):
+                self._resume()
+        return False
 
     def handle_event(self, event):
-        """Handle keyboard input."""
+        """Return True when the player requests the main menu."""
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            if self.game_over or self.won:
+                return True
+            if self.paused_at is None:
+                self.paused_at = pygame.time.get_ticks()
+                self.pause_choice = 0
+                self.held_keys.clear()
+            else:
+                self._resume()
+            return False
+        if self.paused_at is not None:
+            return self._handle_pause(event)
         if event.type == pygame.WINDOWFOCUSLOST:
             self.held_keys.clear()
         elif event.type == pygame.KEYDOWN:
             if self.game_over or self.won:
                 if event.key == pygame.K_SPACE:
-                    self.__init__()
+                    self.__init__(self.menu)
                 return
             scan = getattr(event, "scancode", None)
             action = DRIVE_KEYS.get(event.key, DRIVE_SCANCODES.get(scan, event.key))
@@ -354,7 +473,7 @@ class Game:
 
     def update(self):
         """Update game state."""
-        if self.game_over or self.won:
+        if self.paused_at is not None or self.game_over or self.won:
             return
 
         if self.countdown > 0:
@@ -399,7 +518,7 @@ class Game:
 
         # Check if all AI finished (player lost)
         ai_finished = sum(1 for c in self.cars if not c.is_player and c.finished)
-        if ai_finished >= 3 and not self.player.finished:
+        if ai_finished and ai_finished == len(self.cars) - 1 and not self.player.finished:
             self.game_over = True
 
     def draw(self, surface):
@@ -407,8 +526,26 @@ class Game:
         world = surface.subsurface((0, HUD_HEIGHT), WORLD_SIZE)
         self._draw_world(world)
         self._draw_hud(hud)
-        if self.countdown or self.go_frames:
+        if self.paused_at is not None:
+            self._draw_pause(surface)
+        elif self.countdown or self.go_frames:
             self._draw_start_overlay(surface)
+
+    def _draw_pause(self, surface):
+        shade = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 145))
+        surface.blit(shade, (0, 0))
+        x, y = surface.get_rect().center
+        pygame.draw.rect(surface, INK, (x - 180, y - 124, 360, 248), border_radius=14)
+        title = font.render("RACE PAUSED", True, WHITE)
+        surface.blit(title, title.get_rect(center=(x, y - 74)))
+        for i, rect in enumerate(self._pause_buttons()):
+            selected = i == self.pause_choice
+            pygame.draw.rect(surface, YELLOW if selected else (35, 46, 58),
+                             rect, border_radius=8)
+            label = "RESUME" if i == 0 else "EXIT TO MAIN MENU"
+            text = small_font.render(label, True, INK if selected else WHITE)
+            surface.blit(text, text.get_rect(center=rect.center))
 
     def _draw_start_overlay(self, surface):
         center = surface.get_rect().center
@@ -454,7 +591,8 @@ class Game:
             centered(results, small_font, WHITE, width // 2, row - 12)
             centered(f"Lap  {lap_time}      Total  {total_time}", small_font,
                      YELLOW, width // 2, row + 12)
-            centered("SPACE to restart", small_font, YELLOW, width * 7 // 8, row)
+            centered("SPACE to restart", small_font, YELLOW, width * 7 // 8, row - 12)
+            centered("ESC for setup", small_font, WHITE, width * 7 // 8, row + 12)
             return
 
         stats = [
@@ -483,7 +621,8 @@ class Game:
 
 def main():
     """Main game loop."""
-    game = Game()
+    menu = RaceMenu()
+    game = None
     running = True
 
     while running:
@@ -494,13 +633,17 @@ def main():
             if event.type == pygame.QUIT:
                 pygame.quit()
                 sys.exit()
-            game.handle_event(event)
+            if game is None:
+                if menu.handle_event(event):
+                    game = Game(menu)
+            elif game.handle_event(event):
+                game = None
 
-        # Update
-        game.update()
-
-        # Draw
-        game.draw(screen)
+        if game is None:
+            menu.draw(screen)
+        else:
+            game.update()
+            game.draw(screen)
         pygame.display.flip()
 
     pygame.quit()
