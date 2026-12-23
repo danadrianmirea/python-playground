@@ -623,6 +623,7 @@ class RaceMenu:
         self.selected = self.fields[0]
         self.rows = {field: pygame.Rect(500, 220 + i * 76, 340, 62)
                      for i, field in enumerate(self.fields)}
+        self.navigation = [*self.fields, "start"]
         self.start = pygame.Rect(500, 464, 340, 64)
         self.title = pygame.font.Font(None, 68)
 
@@ -639,9 +640,9 @@ class RaceMenu:
             key = direction_key(event)
             if key in (pygame.K_UP, pygame.K_DOWN):
                 step = -1 if key == pygame.K_UP else 1
-                index = (self.fields.index(self.selected) + step) % len(self.fields)
-                self.selected = self.fields[index]
-            elif key in (pygame.K_LEFT, pygame.K_RIGHT):
+                index = (self.navigation.index(self.selected) + step) % len(self.navigation)
+                self.selected = self.navigation[index]
+            elif self.selected in self.rows and key in (pygame.K_LEFT, pygame.K_RIGHT):
                 self.adjust(-1 if key == pygame.K_LEFT else 1)
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if self.start.collidepoint(event.pos):
@@ -698,7 +699,9 @@ class RaceMenu:
 
         pygame.draw.rect(surface, YELLOW, self.start, border_radius=8)
         label("START RACE", font, INK, *self.start.center)
-        label("Arrow keys or WASD to adjust     /     Enter to start     /     Esc to go back",
+        if self.selected == "start":
+            pygame.draw.rect(surface, WHITE, self.start.inflate(10, 10), 3, border_radius=12)
+        label("Arrows or WASD to navigate     /     Enter or Space to select     /     Esc to go back",
               small_font, WHITE, 450, 650)
 
 
@@ -707,6 +710,7 @@ class RandomMenu(RaceMenu):
         super().__init__(RANDOM)
         self.choices.append(COMPLEXITIES)
         self.values.append("Medium")
+        self.navigation = [*self.fields, "generate", "start", "seed", "copy"]
         self.start.top = 530
         self.seed_box = pygame.Rect(60, 542, 230, 52)
         self.copy_button = pygame.Rect(300, 542, 156, 52)
@@ -801,6 +805,16 @@ class RandomMenu(RaceMenu):
                     elif char.isdecimal() and len(self.draft.lstrip("EMH")) < 9:
                         self.draft += char
                 return False
+            if event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                if self.selected == "generate":
+                    self.generate()
+                    return False
+                if self.selected == "copy":
+                    self.clipboard()
+                    return False
+                if self.selected == "seed":
+                    self.begin_edit()
+                    return False
             if event.key == pygame.K_TAB:
                 self.begin_edit()
                 return False
@@ -819,6 +833,7 @@ class RandomMenu(RaceMenu):
         return super().handle_event(event)
 
     def begin_edit(self):
+        self.selected = "seed"
         self.editing = True
         self.draft = ""
         self.message = "Enter to preview    /    Esc to cancel"
@@ -830,6 +845,10 @@ class RandomMenu(RaceMenu):
         pygame.draw.rect(surface, (35, 46, 58), self.copy_button, border_radius=8)
         label(surface, "COPY SEED", small_font, YELLOW, *self.copy_button.center)
         pygame.draw.rect(surface, YELLOW if self.editing else WHITE, self.seed_box, 2, 8)
+        for name, rect in (("generate", self.generate_button), ("copy", self.copy_button),
+                           ("seed", self.seed_box)):
+            if self.selected == name:
+                pygame.draw.rect(surface, WHITE, rect.inflate(10, 10), 3, border_radius=12)
         value = self.draft + "|" if self.editing else self.code
         label(surface, f"SEED   {value}", small_font, WHITE, *self.seed_box.center)
         label(surface, self.message, small_font, WHITE, 258, 614)
@@ -929,7 +948,7 @@ class Game:
             self.held_keys.clear()
         elif event.type == pygame.KEYDOWN:
             if self.game_over or self.won:
-                if event.key == pygame.K_SPACE:
+                if event.key in (pygame.K_RETURN, pygame.K_SPACE):
                     self.__init__(self.menu)
                 return
             scan = getattr(event, "scancode", None)
