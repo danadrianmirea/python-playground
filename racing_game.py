@@ -214,7 +214,23 @@ def generate_track(seed, complexity="Medium"):
         px = 90 + 144 * x + rng.randint(-10, 10)
         py = TOP + 158 * y + (rng.randint(-10, 10) if y else 0)
         corners.append((px, py))
-    return Track(f"Seed {complexity[0]}{seed}", width, rounded_loop(corners))
+    track = Track(f"Seed {complexity[0]}{seed}", width, rounded_loop(corners), complexity)
+    track.route = route
+    return track
+
+
+def generate_cup():
+    """Choose distinct layouts once so each round keeps its original seed."""
+    tracks = []
+    used = set()
+    for level, count in (("Easy", 3), ("Medium", 4), ("High", 3)):
+        for _ in range(count):
+            track = generate_track(random.randrange(10000000, 100000000), level)
+            while track.route in used:
+                track = generate_track(random.randrange(10000000, 100000000), level)
+            used.add(track.route)
+            tracks.append(track)
+    return tracks
 
 
 def landscape(track):
@@ -508,6 +524,8 @@ class AICar(Car):
 TRIAL = "Time Trial"
 SINGLE = "Single Race"
 CUP = "Cup"
+RANDOM_CUP = "Random Cup"
+CUP_MODES = (CUP, RANDOM_CUP)
 RANDOM = "Random Track"
 POINTS = (10, 6, 4, 2)
 CONTINUE = pygame.Rect(300, 608, 300, 58)
@@ -530,9 +548,9 @@ class TitleMenu:
 
     def show_modes(self, choosing):
         self.choosing = choosing
-        self.options = (TRIAL, SINGLE, CUP, RANDOM) if choosing else ("New Game", "Exit")
+        self.options = (TRIAL, SINGLE, CUP, RANDOM_CUP, RANDOM) if choosing else ("New Game", "Exit")
         self.selected = 0
-        self.buttons = [pygame.Rect(49, 335 + i * 70, 235, 54)
+        self.buttons = [pygame.Rect(49, (305 if choosing else 335) + i * 64, 235, 54)
                         for i in range(len(self.options))]
 
     def handle_event(self, event):
@@ -559,7 +577,7 @@ class TitleMenu:
             pygame.draw.rect(surface, YELLOW if active else WHITE, button, 2, border_radius=5)
             label(surface, self.options[i].upper(), font, INK if active else WHITE, *button.center)
         if self.choosing:
-            label(surface, "ESC   /   BACK", small_font, WHITE, 166, 635)
+            label(surface, "ESC   /   BACK", small_font, WHITE, 166, 650)
 
 
 class Championship:
@@ -584,14 +602,14 @@ class Championship:
 class RaceMenu:
     def __init__(self, mode=SINGLE):
         self.mode = mode
-        self.tracks = TRACKS
-        laps = (5, 7, 10)
+        self.tracks = generate_cup() if mode == RANDOM_CUP else TRACKS
+        laps = (3, 5, 7, 10)
         if mode == TRIAL:
             laps += (None,)
         opponents = (0, 1, 2, 3) if mode == RANDOM else (1, 2, 3)
         self.choices = [range(len(self.tracks)), laps, opponents]
-        self.values = [0, laps[0], 3]
-        self.fields = {TRIAL: [0, 1], SINGLE: [0, 1, 2], CUP: [1, 2], RANDOM: [3, 1, 2]}[mode]
+        self.values = [0, 5, 3]
+        self.fields = {TRIAL: [0, 1], SINGLE: [0, 1, 2], CUP: [1, 2], RANDOM_CUP: [1, 2], RANDOM: [3, 1, 2]}[mode]
         self.selected = self.fields[0]
         self.rows = {field: pygame.Rect(500, 220 + i * 76, 340, 62)
                      for i, field in enumerate(self.fields)}
@@ -644,8 +662,10 @@ class RaceMenu:
                    ("OPPONENTS", str(opponents))]
         if self.mode == RANDOM:
             options.append(("COMPLEXITY", self.values[3]))
-        if self.mode == CUP:
-            label(f"All {len(self.tracks)} tracks in order", font, WHITE, 670, 397)
+        if self.mode in CUP_MODES:
+            summary = ("3 Easy  /  4 Medium  /  3 High" if self.mode == RANDOM_CUP
+                       else f"All {len(self.tracks)} tracks in order")
+            label(summary, font, WHITE, 670, 397)
             label("Points per race    10 / 6 / 4 / 2", small_font, YELLOW, 670, 428)
         elif self.mode == TRIAL:
             label("Solo time trial", font, WHITE, 670, 397)
@@ -794,7 +814,7 @@ class Game:
         self.menu = menu
         track, laps, opponents = menu.values[:3]
         self.cup = championship
-        if menu.mode == CUP:
+        if menu.mode in CUP_MODES:
             self.cup = championship or Championship()
         elif menu.mode == TRIAL:
             opponents = 0
@@ -872,7 +892,7 @@ class Game:
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 advance = CONTINUE.collidepoint(event.pos)
             if advance:
-                if self.menu.values[0] == len(TRACKS) - 1:
+                if self.menu.values[0] == len(self.menu.tracks) - 1:
                     return True
                 self.menu.values[0] += 1
                 self.__init__(self.menu, self.cup)
@@ -962,12 +982,12 @@ class Game:
 
     def _draw_standings(self, surface):
         round_number = self.menu.values[0] + 1
-        final = round_number == len(TRACKS)
+        final = round_number == len(self.menu.tracks)
         panel = pygame.Rect(102, 110, 696, 590)
         pygame.draw.rect(surface, INK, panel, border_radius=16)
         heading = "FINAL CUP STANDINGS" if final else "CUP STANDINGS"
         label(surface, heading, self.menu.title, WHITE, 450, 176)
-        label(surface, f"Round {round_number} / {len(TRACKS)}    •    {self.track.name}",
+        label(surface, f"Round {round_number} / {len(self.menu.tracks)}    •    {self.track.name}",
               font, YELLOW, 450, 228)
         columns = [165, 295, 440, 565, 710]
         for x, text in zip(columns, ["RANK", "DRIVER", "FINISH", "POINTS", "TOTAL"]):
@@ -1078,7 +1098,9 @@ class Game:
             status = "FINISHED"
         centered(status, small_font, YELLOW, status_x, row - 12)
         hint = "Waiting for rivals" if self.player.finished else "Arrows / WASD"
-        if self.menu.mode == RANDOM or (self.cup and (self.won or self.game_over)):
+        if self.menu.mode == RANDOM_CUP:
+            hint = f"Round {self.menu.values[0]+1}  /  {self.track.difficulty}"
+        elif self.menu.mode == RANDOM or (self.cup and (self.won or self.game_over)):
             hint = self.track.name
         centered(hint, small_font, WHITE, status_x, row + 12)
 
@@ -1202,6 +1224,11 @@ def main():
                     return
                 if choice == "New Game":
                     title.show_modes(True)
+                elif choice == RANDOM_CUP:
+                    current = RaceMenu(RANDOM_CUP)
+                    if choice in setups:
+                        current.values[1:] = setups[choice].values[1:]
+                    setups[choice] = current
                 elif choice in setups:
                     current = setups[choice]
                     if choice == CUP:
