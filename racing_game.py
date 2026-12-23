@@ -17,7 +17,8 @@ WORLD_HEIGHT = 700
 WORLD_SIZE = (WORLD_WIDTH, WORLD_HEIGHT)
 HUD_HEIGHT = 64
 CANVAS_SIZE = (WORLD_WIDTH, WORLD_HEIGHT + HUD_HEIGHT)
-window = pygame.display.set_mode(CANVAS_SIZE, pygame.RESIZABLE)
+START_WINDOW_SIZE = (1280, 720)
+window = pygame.display.set_mode(START_WINDOW_SIZE, pygame.RESIZABLE)
 screen = pygame.Surface(CANVAS_SIZE).convert()
 pygame.display.set_caption("Apex Rush")
 
@@ -1053,8 +1054,6 @@ class Game:
             pygame.draw.rect(surface, (35, 46, 58), (125, y-23, 650, 46), border_radius=6)
             for x, value in zip(columns, row):
                 label(surface, str(value), font, YELLOW if i == 0 else WHITE, x, y)
-        label(surface, "Ties go to most wins, then lower places, then the latest finish.",
-              small_font, WHITE, 450, 565)
         pygame.draw.rect(surface, YELLOW, CONTINUE, border_radius=6)
         action = "MAIN MENU" if final else "NEXT RACE"
         label(surface, action, font, INK, *CONTINUE.center)
