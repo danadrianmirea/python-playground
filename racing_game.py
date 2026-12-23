@@ -884,6 +884,7 @@ class Game:
         self.track = menu.tracks[track].prepare()
         self.game_over = False
         self.won = False
+        self.showing_standings = False
         self.held_keys = {}
         self.paused = False
         self.last_frame_ms = pygame.time.get_ticks()
@@ -911,42 +912,61 @@ class Game:
             car.total_laps = laps
             car.turn_speed = 0.04 + (78 - self.track.width) * 0.0025
 
-    PAUSE_OPTIONS = ("RESUME", "RESTART RACE", "EXIT TO MAIN MENU")
-
-    def _pause_buttons(self):
+    def _overlay_buttons(self):
         x, y = screen.get_rect().center
-        return tuple(pygame.Rect(x - 150, y - 57 + 64 * i, 300, 50)
-                     for i in range(len(self.PAUSE_OPTIONS)))
+        actions = ["RESTART RACE", "EXIT TO MAIN MENU"]
+        if self.paused:
+            actions.insert(0, "RESUME")
+            top = y - 57
+            return [(action, pygame.Rect(x - 150, top + 64 * i, 300, 50))
+                    for i, action in enumerate(actions)]
+        top = y + self._results_height() // 2 - 82
+        if self.cup:
+            return [("CONTINUE", pygame.Rect(x - 134, top, 268, 52))]
+        return [(action, pygame.Rect(x - 276 + 284 * i, top, 268, 52))
+                for i, action in enumerate(actions)]
+
+    def _results_height(self):
+        return 344 if self.menu.mode == TRIAL else 270 + 52 * len(self.cars)
 
     def _resume(self):
         self.paused = False
+        self.pause_choice = 0
         self.last_frame_ms = pygame.time.get_ticks()
 
     def _select_pause_option(self, index):
-        if index == 0:
+        action, _ = self._overlay_buttons()[index]
+        if action == "RESUME":
             self._resume()
-        elif index == 1:
+        elif action == "RESTART RACE":
             self.__init__(self.menu, self.cup)
+        elif action == "CONTINUE":
+            self.showing_standings = True
         else:
             return True
         return False
 
-    def _handle_pause(self, event):
+    def _handle_overlay(self, event):
+        buttons = self._overlay_buttons()
         if event.type == pygame.KEYDOWN:
             key = direction_key(event)
             if key in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT):
                 step = -1 if key in (pygame.K_UP, pygame.K_LEFT) else 1
-                self.pause_choice = (self.pause_choice + step) % len(self.PAUSE_OPTIONS)
+                self.pause_choice = (self.pause_choice + step) % len(buttons)
             elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 return self._select_pause_option(self.pause_choice)
-        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            for i, rect in enumerate(self._pause_buttons()):
+        elif event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
+            for i, (_, rect) in enumerate(buttons):
                 if rect.collidepoint(event.pos):
-                    return self._select_pause_option(i)
+                    self.pause_choice = i
+                    if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                        return self._select_pause_option(i)
         return False
 
     def handle_event(self, event):
         """Return True when the player requests the main menu."""
+        if self.cup and (self.won or self.game_over) and not self.showing_standings:
+            return self._handle_overlay(event)
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
             if self.game_over or self.won:
                 return True
@@ -957,9 +977,9 @@ class Game:
             else:
                 self._resume()
             return False
-        if self.paused:
-            return self._handle_pause(event)
-        if self.cup and (self.won or self.game_over):
+        if self.paused or (not self.cup and (self.won or self.game_over)):
+            return self._handle_overlay(event)
+        if self.showing_standings:
             advance = (event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_SPACE))
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 advance = CONTINUE.collidepoint(event.pos)
@@ -972,10 +992,6 @@ class Game:
         if event.type == pygame.WINDOWFOCUSLOST:
             self.held_keys.clear()
         elif event.type == pygame.KEYDOWN:
-            if self.game_over or self.won:
-                if event.key in (pygame.K_RETURN, pygame.K_SPACE):
-                    self.__init__(self.menu)
-                return
             scan = getattr(event, "scancode", None)
             action = direction_key(event)
             self.held_keys[scan or event.key] = action
@@ -1010,7 +1026,7 @@ class Game:
         if self.go_frames:
             self.go_frames -= 1
 
-        actions = self.held_keys.values()
+        actions = () if self.player.finished else self.held_keys.values()
         if pygame.K_UP in actions:
             self.player.accelerate()
         if pygame.K_DOWN in actions:
@@ -1030,40 +1046,30 @@ class Game:
             car.update_ai(self.track)
             car.update(self.track, race_ms)
 
-        # Check finish
-        finished_cars = [c for c in self.cars if c.finished and c not in self.finished_positions]
-        for car in finished_cars:
-            self.finished_positions.append(car)
+        for car in self.cars:
+            if car.finished and car not in self.finished_positions:
+                self.finished_positions.append(car)
 
-        if self.cup:
-            # Keep racing until every driver has a recorded finish.
-            if len(self.finished_positions) == len(self.cars):
-                self.cup.record(self.finished_positions)
-                self.won = self.finished_positions[0] is self.player
-                self.game_over = not self.won
+        if len(self.finished_positions) < len(self.cars):
             return
-
-        if self.player.finished:
-            player_pos = self.finished_positions.index(self.player) + 1
-            if player_pos == 1:
-                self.won = True
-            else:
-                self.game_over = True
-
-        # Check if all AI finished (player lost)
-        ai_finished = sum(1 for c in self.cars if not c.is_player and c.finished)
-        if ai_finished and ai_finished == len(self.cars) - 1 and not self.player.finished:
-            self.game_over = True
+        if self.cup:
+            self.cup.record(self.finished_positions)
+        self.won = self.finished_positions[0] is self.player
+        self.game_over = not self.won
 
     def draw(self, surface):
         hud = surface.subsurface((0, 0, surface.get_width(), HUD_HEIGHT))
         world = surface.subsurface((0, HUD_HEIGHT), WORLD_SIZE)
         self._draw_world(world)
+        if (self.game_over or self.won) and not self.showing_standings:
+            hud.fill(INK)
+            self._draw_overlay(surface)
+            return
         self._draw_hud(hud)
-        if self.cup and (self.won or self.game_over):
+        if self.showing_standings:
             self._draw_standings(surface)
         elif self.paused:
-            self._draw_pause(surface)
+            self._draw_overlay(surface)
         elif self.countdown or self.go_frames:
             self._draw_start_overlay(surface)
 
@@ -1090,21 +1096,52 @@ class Game:
         action = "MAIN MENU" if final else "NEXT RACE"
         label(surface, action, font, INK, *CONTINUE.center)
 
-    def _draw_pause(self, surface):
+    def _draw_overlay(self, surface):
         shade = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
         shade.fill((0, 0, 0, 145))
         surface.blit(shade, (0, 0))
+        buttons = self._overlay_buttons()
         x, y = surface.get_rect().center
-        pygame.draw.rect(surface, INK, (x - 180, y - 156, 360, 312), border_radius=14)
-        title = font.render("RACE PAUSED", True, WHITE)
-        surface.blit(title, title.get_rect(center=(x, y - 106)))
-        for i, rect in enumerate(self._pause_buttons()):
+        if self.paused:
+            height = 120 + 64 * len(buttons)
+            pygame.draw.rect(surface, INK, (x - 180, y - height // 2, 360, height), border_radius=14)
+            label(surface, "RACE PAUSED", font, WHITE, x, y - height // 2 + 50)
+        else:
+            self._draw_results(surface)
+        for i, (action, rect) in enumerate(buttons):
             selected = i == self.pause_choice
-            pygame.draw.rect(surface, YELLOW if selected else (35, 46, 58),
-                             rect, border_radius=8)
-            label = self.PAUSE_OPTIONS[i]
-            text = small_font.render(label, True, INK if selected else WHITE)
-            surface.blit(text, text.get_rect(center=rect.center))
+            pygame.draw.rect(surface, YELLOW if selected else (35, 46, 58), rect, border_radius=8)
+            label(surface, action, small_font, INK if selected else WHITE, *rect.center)
+
+    def _draw_results(self, surface):
+        panel = pygame.Rect(0, 0, 616, self._results_height())
+        panel.center = surface.get_rect().center
+        x, top = panel.centerx, panel.top
+        pygame.draw.rect(surface, INK, panel, border_radius=16)
+        trial = self.menu.mode == TRIAL
+        heading = "TIME TRIAL" if trial else "RACE RESULTS"
+        label(surface, heading, self.menu.title, WHITE, x, top + 54)
+        laps = self.player.laps_completed if trial else self.player.total_laps
+        subtitle = f"{self.track.name}    •    {laps} {'lap' if laps == 1 else 'laps'}"
+        label(surface, subtitle, font, YELLOW, x, top + 102)
+        if trial:
+            for offset, title, value in ((-142, "TOTAL TIME", self.player.race_time),
+                                         (142, "BEST LAP", self.player.best_lap)):
+                label(surface, title, small_font, WHITE, x + offset, top + 158)
+                time = format_time(value) if value is not None else "--:--.--"
+                label(surface, time, self.menu.title, YELLOW, x + offset, top + 207)
+            return
+
+        columns = (x - 218, x - 50, x + 157)
+        for column, title in zip(columns, ("RANK", "DRIVER", "TIME")):
+            label(surface, title, small_font, WHITE, column, top + 146)
+        for rank, car in enumerate(self.finished_positions, 1):
+            y = top + 188 + (rank - 1) * 52
+            pygame.draw.rect(surface, (35, 46, 58), (x - 276, y - 22, 552, 44), border_radius=6)
+            color = YELLOW if car is self.player else WHITE
+            time = format_time(car.race_time)
+            for column, value in zip(columns, (str(rank), car.name, time)):
+                label(surface, value, font, color, column, y)
 
     def _draw_start_overlay(self, surface):
         center = surface.get_rect().center
@@ -1145,19 +1182,6 @@ class Game:
 
         lap_time = format_time(self.player.race_time - self.player.lap_started_at)
         total_time = format_time(self.player.race_time)
-        if not self.cup and (self.game_over or self.won):
-            result = "YOU WIN!" if self.won else "GAME OVER"
-            centered("TIME TRIAL" if self.menu.mode == TRIAL else result, font,
-                     YELLOW if self.won else RED, width // 8, row)
-            results = "    ".join(f"{i}. {car.name}"
-                                  for i, car in enumerate(self.finished_positions, 1))
-            centered(results, small_font, WHITE, width // 2, row - 12)
-            centered(f"Lap  {lap_time}      Total  {total_time}      Best  {best}", small_font,
-                     YELLOW, width // 2, row + 12)
-            centered("SPACE to restart", small_font, YELLOW, width * 7 // 8, row - 12)
-            centered("ESC for menu", small_font, WHITE, width * 7 // 8, row + 12)
-            return
-
         stats = [
             ("LAP", lap_display),
             ("KM/H", str(int(abs(self.player.speed) * RACE_PACE * 30))),
@@ -1182,8 +1206,10 @@ class Game:
         if self.player.finished:
             status = "FINISHED"
         centered(status, small_font, YELLOW, status_x, row - 12)
-        hint = "Waiting for rivals" if self.player.finished else "Arrows / WASD"
-        if self.menu.mode == RANDOM_CUP:
+        hint = "Arrows / WASD"
+        if self.player.finished and len(self.finished_positions) < len(self.cars):
+            hint = "Waiting for rivals"
+        elif self.menu.mode == RANDOM_CUP:
             hint = f"Round {self.menu.values[0]+1}  /  {self.track.difficulty}"
         elif self.menu.mode == RANDOM or (self.cup and (self.won or self.game_over)):
             hint = self.track.name

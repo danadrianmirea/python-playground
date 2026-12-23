@@ -55,3 +55,66 @@ class RaceTimingTests(unittest.TestCase):
         race._select_pause_option(1)
         self.assertEqual((race.countdown, race.step_remainder, race.player.race_time),
                          (3 * game.FPS, 0, 0))
+
+    def test_results_wait_for_last_driver(self):
+        for mode in (game.SINGLE, game.RANDOM, game.CUP, game.RANDOM_CUP, game.TRIAL):
+            menu = game.RandomMenu() if mode == game.RANDOM else game.RaceMenu(mode)
+            menu.values[2] = 3
+            for place in ([0] if mode == game.TRIAL else [0, 1, 3]):
+                with self.subTest(mode=mode, place=place):
+                    race = game.Game(menu)
+                    race.countdown = 0
+                    order = race.cars[1:]
+                    order.insert(place, race.player)
+                    times = []
+                    for index, car in enumerate(order):
+                        # Cross the finish line one driver per simulation step.
+                        car.net_crossings = car.laps_completed = car.total_laps - 1
+                        car.x, car.y = game.FINISH
+                        car.x -= 1
+                        car.angle = 0
+                        car.speed = 4
+                        race.update()
+                        times.append(car.race_time)
+                        self.assertEqual(race.finished_positions, order[:index + 1])
+                        self.assertEqual(race.won or race.game_over, index == len(order) - 1)
+                        if race.cup and index < len(order) - 1:
+                            self.assertFalse(race.cup.results)
+                    race.update()
+                    self.assertEqual([car.race_time for car in order], times)
+                    self.assertEqual(race.won, place == 0)
+                    if race.cup:
+                        self.assertEqual(race.cup.results, {c.name: [i] for i, c in enumerate(order)})
+
+    def test_cup_results_before_standings(self):
+        def key(code):
+            return game.pygame.event.Event(game.pygame.KEYDOWN, key=code)
+
+        def click(rect):
+            return game.pygame.event.Event(game.pygame.MOUSEBUTTONDOWN, button=1, pos=rect.center)
+
+        for mode in (game.CUP, game.RANDOM_CUP):
+            with self.subTest(mode=mode):
+                menu = game.RaceMenu(mode)
+                menu.tracks = menu.tracks[:2]
+                race = game.Game(menu)
+                for index in range(2):
+                    race.countdown = 0
+                    for car in race.cars:
+                        car.finished = True
+                    race.update()
+                    self.assertFalse(race.showing_standings)
+                    buttons = race._overlay_buttons()
+                    self.assertEqual([name for name, _ in buttons], ["CONTINUE"])
+                    self.assertFalse(race.handle_event(key(game.pygame.K_ESCAPE)))
+                    self.assertFalse(race.showing_standings)
+                    event = click(buttons[0][1]) if index == 0 else key(game.pygame.K_RETURN)
+                    self.assertFalse(race.handle_event(event))
+                    self.assertTrue(race.showing_standings)
+                    self.assertEqual(menu.values[0], index)
+                    self.assertEqual(len(race.cup.results[race.player.name]), index + 1)
+                    event = key(game.pygame.K_SPACE) if index == 0 else click(game.CONTINUE)
+                    self.assertEqual(race.handle_event(event), index == 1)
+                    if index == 0:
+                        self.assertEqual(menu.values[0], 1)
+                        self.assertEqual(race.countdown, 3 * game.FPS)
