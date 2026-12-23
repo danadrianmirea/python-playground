@@ -1243,15 +1243,46 @@ class RaceAudio:
             self.kerb.stop()
 
 
+class MenuRepeat:
+    """Repeat only navigation keys, leaving driving and one-shot actions alone."""
+
+    def __init__(self):
+        self.held = None
+
+    def observe(self, event, current):
+        if event.type in (pygame.WINDOWFOCUSLOST, pygame.MOUSEBUTTONDOWN):
+            self.held = None
+        elif event.type == pygame.KEYUP:
+            if self.held and event.key == self.held.key:
+                self.held = None
+        elif event.type == pygame.KEYDOWN:
+            self.held = None
+            if isinstance(current, Game) and current.paused_at is None:
+                return
+            if getattr(current, "editing", False):
+                return
+            if direction_key(event) in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT):
+                self.held = event
+                self.next_repeat = pygame.time.get_ticks() + 400
+
+    def due(self):
+        now = pygame.time.get_ticks()
+        if self.held and now >= self.next_repeat:
+            self.next_repeat = now + 120
+            return self.held
+
+
 def main():
     audio = RaceAudio()
     title = TitleMenu()
     setups = {mode: RaceMenu(mode) for mode in (TRIAL, SINGLE, CUP)}
     setups[RANDOM] = RandomMenu()
     current = title
+    repeat = MenuRepeat()
     while True:
         clock.tick(FPS)
         for event in pygame.event.get():
+            repeat.observe(event, current)
             if event.type == pygame.QUIT:
                 return
             if (event.type == pygame.KEYDOWN and event.key == pygame.K_m
@@ -1292,6 +1323,12 @@ def main():
             elif current.handle_event(event):
                 title.show_modes(False)
                 current = title
+
+        repeated = repeat.due()
+        if repeated:
+            current.handle_event(repeated)
+            if not isinstance(current, Game):
+                audio.play("click")
 
         if isinstance(current, Game):
             current.update()
