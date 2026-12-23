@@ -3,6 +3,7 @@
 from array import array
 
 import asyncio
+import zlib
 import sys
 import pygame
 import math
@@ -230,21 +231,83 @@ def generate_track(seed, complexity="Medium"):
         py = TOP + 158 * y + (rng.randint(-10, 10) if y else 0)
         corners.append((px, py))
     track = Track(f"Seed {complexity[0]}{seed}", width, rounded_loop(corners), complexity)
+    track.seed = seed
     track.route = route
     return track
 
 
-def generate_cup():
-    """Choose distinct layouts once so each round keeps its original seed."""
+def fresh_cup_track(level, used):
+    while True:
+        track = generate_track(random.randrange(10000000, 100000000), level)
+        if track.route not in used:
+            return track
+
+
+CUP_LEVELS = ("Easy",) * 3 + ("Medium",) * 4 + ("High",) * 3
+
+
+def generate_cup(previous=()):
+    """Keep layouts distinct and avoid reusing the previous cup's routes."""
     tracks = []
-    used = set()
-    for level, count in (("Easy", 3), ("Medium", 4), ("High", 3)):
-        for _ in range(count):
-            track = generate_track(random.randrange(10000000, 100000000), level)
-            while track.route in used:
-                track = generate_track(random.randrange(10000000, 100000000), level)
-            used.add(track.route)
-            tracks.append(track)
+    used = {track.route for track in previous}
+    for level in CUP_LEVELS:
+        track = fresh_cup_track(level, used)
+        used.add(track.route)
+        tracks.append(track)
+    return tracks
+
+
+def track_code(track):
+    return f"{track.difficulty[0]}{track.seed}"
+
+
+def parse_track_code(code, level=None):
+    code = code.strip().upper()
+    for name in COMPLEXITIES:
+        if code.startswith(name[0]):
+            level, code = name, code[1:]
+            break
+    if not level or not code.isascii() or not code.isdigit() or len(code) > 9:
+        raise ValueError("Invalid track seed")
+    return int(code), level
+
+
+class SlotMismatch(ValueError):
+    pass
+
+
+def cup_track_from_code(code, index):
+    seed, level = parse_track_code(code)
+    required = CUP_LEVELS[index]
+    if level != required:
+        raise SlotMismatch(f"Race {index + 1} needs {required}. You pasted {level}.")
+    return generate_track(seed, level)
+
+
+def cup_code(tracks):
+    # Keep standard lineups compatible with releases that only understand CUP1.
+    if (tuple(t.difficulty for t in tracks) == CUP_LEVELS
+            and all(10000000 <= t.seed < 100000000 for t in tracks)
+            and len({t.route for t in tracks}) == len(tracks)):
+        body = "CUP1-" + "-".join(str(t.seed) for t in tracks)
+    else:
+        body = "CUP2-" + "-".join(track_code(t) for t in tracks)
+    return f"{body}-{zlib.crc32(body.encode()):08X}"
+
+
+def decode_cup(code):
+    body, _, checksum = code.strip().upper().rpartition("-")
+    version, *seeds = body.split("-")
+    if len(seeds) != len(CUP_LEVELS) or checksum != f"{zlib.crc32(body.encode()):08X}":
+        raise ValueError("Invalid cup seed")
+    if version == "CUP2":
+        return [cup_track_from_code(seed, i) for i, seed in enumerate(seeds)]
+    if version != "CUP1" or any(len(seed) != 8 or not seed.isascii() or not seed.isdigit()
+                                or seed.startswith("0") for seed in seeds):
+        raise ValueError("Invalid cup seed")
+    tracks = [generate_track(int(seed), level) for seed, level in zip(seeds, CUP_LEVELS)]
+    if len({track.route for track in tracks}) != len(tracks):
+        raise ValueError("Duplicate track layout")
     return tracks
 
 
@@ -640,27 +703,156 @@ class RaceMenu:
         self.rows = {field: pygame.Rect(792, 220 + i * 76, 408, 62)
                      for i, field in enumerate(self.fields)}
         self.navigation = [*self.fields, "start"]
+        self.preview_index = 0
+        self.preview_arrows = {}
+        self.regenerate_buttons = {}
+        self.seed_actions = {}
+        self.seed_status = ""
+        self.clipboard_pending = False
+        if mode in CUP_MODES:
+            self.preview_arrows = {-1: pygame.Rect(80, 152, 60, 48),
+                                   1: pygame.Rect(660, 152, 60, 48)}
+            self.navigation.insert(0, "preview")
+        if mode == RANDOM_CUP:
+            self.regenerate_buttons = {
+                "REGENERATE THIS TRACK": pygame.Rect(80, 600, 310, 42),
+                "REGENERATE ALL": pygame.Rect(410, 600, 310, 42),
+            }
+            self.seed_actions = {"COPY TRACK SEED": pygame.Rect(80, 548, 310, 42),
+                                 "PASTE TRACK SEED": pygame.Rect(410, 548, 310, 42)}
+            self.navigation[1:1] = [*self.seed_actions, *self.regenerate_buttons]
+            cup_actions = {"COPY CUP SEED": pygame.Rect(792, 566, 198, 44),
+                                 "PASTE CUP SEED": pygame.Rect(1002, 566, 198, 44)}
+            self.seed_actions.update(cup_actions)
+            self.navigation.extend(cup_actions)
         self.start = pygame.Rect(792, 464, 408, 64)
         self.title = pygame.font.Font(None, 68)
 
+    def load_cup(self, code):
+        try:
+            self.tracks = decode_cup(code)
+        except SlotMismatch as error:
+            self.seed_status = str(error)
+            return
+        except ValueError:
+            self.seed_status = "Invalid cup seed. Cup unchanged."
+            return
+        self.preview_index = 0
+        self.seed_status = "Cup loaded • 10 tracks"
+
+    def load_code(self, code):
+        index = self.preview_index
+        try:
+            self.tracks[index] = cup_track_from_code(code, index)
+        except SlotMismatch as error:
+            self.seed_status = str(error)
+            return
+        except ValueError:
+            self.seed_status = "Use a track seed starting with E, M or H."
+            return
+        self.seed_status = f"Race {index + 1} updated"
+
+    def seed_action(self, action):
+        self.share_seed(action.startswith("PASTE"), "TRACK" in action)
+
+    def share_seed(self, paste, track):
+        self.clipboard_load = self.load_code if track else self.load_cup
+        self.copy_message = "Track seed copied" if track else "Cup seed copied"
+        code = track_code(self.tracks[self.preview_index]) if track else cup_code(self.tracks)
+        if sys.platform == "emscripten":
+            import platform
+            self.clipboard_pending = True
+            self.seed_status = ""
+            platform.window.apexClipboard("paste" if paste else "copy", code, "track" if track else "cup")
+            return
+        try:
+            if hasattr(pygame.scrap, "get_text"):
+                if paste:
+                    self.clipboard_load(pygame.scrap.get_text() or "")
+                else:
+                    pygame.scrap.put_text(code)
+            else:
+                if not pygame.scrap.get_init():
+                    pygame.scrap.init()
+                if paste:
+                    data = pygame.scrap.get(pygame.SCRAP_TEXT) or pygame.scrap.get("UTF8_STRING") or b""
+                    self.clipboard_load(data.decode().strip("\x00"))
+                else:
+                    pygame.scrap.put(pygame.SCRAP_TEXT, code.encode() + b"\x00")
+            if not paste:
+                self.seed_status = self.copy_message
+        except (pygame.error, UnicodeError, AttributeError, NotImplementedError):
+            self.seed_status = "Clipboard unavailable"
+
+    def poll_clipboard(self):
+        import platform
+        result = platform.window.apexClipboardResult
+        if result:
+            self.clipboard_pending = False
+            if result.startswith("paste:"):
+                self.clipboard_load(result[6:])
+            else:
+                self.seed_status = self.copy_message if result == "copied" else ""
+
+    def regenerate(self, action):
+        self.seed_status = ""
+        if action == "REGENERATE ALL":
+            self.tracks = generate_cup(self.tracks)
+        else:
+            level = self.tracks[self.preview_index].difficulty
+            used = {track.route for track in self.tracks}
+            self.tracks[self.preview_index] = fresh_cup_track(level, used)
+
     def adjust(self, step):
+        if self.selected == "preview":
+            self.seed_status = ""
+            self.preview_index = max(0, min(self.preview_index + step, len(self.tracks) - 1))
+            return
         choices = self.choices[self.selected]
         index = choices.index(self.values[self.selected]) + step
         if 0 <= index < len(choices):
             self.values[self.selected] = choices[index]
 
     def handle_event(self, event):
+        if self.clipboard_pending:
+            return False
         if event.type == pygame.KEYDOWN:
+            if (self.seed_actions and getattr(event, "mod", 0) & (pygame.KMOD_CTRL | pygame.KMOD_META)
+                    and event.key in (pygame.K_c, pygame.K_v)):
+                self.share_seed(event.key == pygame.K_v, bool(event.mod & pygame.KMOD_SHIFT))
+                return False
             if event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                if self.selected in self.seed_actions:
+                    self.seed_action(self.selected)
+                    return False
+                if self.selected in self.regenerate_buttons:
+                    self.regenerate(self.selected)
+                    return False
                 return True
             key = direction_key(event)
             if key in (pygame.K_UP, pygame.K_DOWN):
                 step = -1 if key == pygame.K_UP else 1
                 index = (self.navigation.index(self.selected) + step) % len(self.navigation)
                 self.selected = self.navigation[index]
-            elif self.selected in self.rows and key in (pygame.K_LEFT, pygame.K_RIGHT):
+            elif key in (pygame.K_LEFT, pygame.K_RIGHT) and (
+                    self.selected in self.rows or self.selected == "preview"):
                 self.adjust(-1 if key == pygame.K_LEFT else 1)
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for action, rect in self.seed_actions.items():
+                if rect.collidepoint(event.pos):
+                    self.selected = action
+                    self.seed_action(action)
+                    return False
+            for step, rect in self.preview_arrows.items():
+                if rect.collidepoint(event.pos):
+                    self.selected = "preview"
+                    self.adjust(step)
+                    return False
+            for action, rect in self.regenerate_buttons.items():
+                if rect.collidepoint(event.pos):
+                    self.selected = action
+                    self.regenerate(action)
+                    return False
             if self.start.collidepoint(event.pos):
                 return True
             for i, rect in self.rows.items():
@@ -672,6 +864,30 @@ class RaceMenu:
                         self.adjust(-1)
         return False
 
+    def _draw_cup_preview(self, surface):
+        track = self.tracks[self.preview_index]
+        label(surface, "TRACK PREVIEW", small_font, YELLOW, 400, 130)
+        surface.blit(track.prepare().preview, (80, 212))
+        header = pygame.Rect(80, 152, 640, 48)
+        pygame.draw.rect(surface, (35, 46, 58), header, border_radius=8)
+        if self.selected == "preview":
+            pygame.draw.rect(surface, YELLOW, header, 2, border_radius=8)
+        caption = f"Race {self.preview_index + 1}/{len(self.tracks)}   •   {track.name}   •   {track.difficulty}"
+        label(surface, caption, font, WHITE, *header.center)
+        for step, rect in self.preview_arrows.items():
+            enabled = 0 <= self.preview_index + step < len(self.tracks)
+            color = YELLOW if enabled else (98, 112, 126)
+            x, y = rect.center
+            pygame.draw.lines(surface, color, False, [(x - step * 5, y - 9),
+                              (x + step * 5, y), (x - step * 5, y + 9)], 4)
+        if self.seed_status:
+            label(surface, self.seed_status, small_font, YELLOW, 996, 630)
+        for action, rect in (self.regenerate_buttons | self.seed_actions).items():
+            pygame.draw.rect(surface, (35, 46, 58), rect, border_radius=8)
+            if self.selected == action:
+                pygame.draw.rect(surface, YELLOW, rect, 2, border_radius=8)
+            label(surface, action, small_font, WHITE, *rect.center)
+
     def draw(self, surface):
         surface.fill(INK)
 
@@ -679,10 +895,14 @@ class RaceMenu:
             text = face.render(message, True, color)
             surface.blit(text, text.get_rect(center=(x, y)))
 
-        label(self.mode.upper(), self.title, WHITE, 640, 130)
+        cup = self.mode in CUP_MODES
+        label(self.mode.upper(), self.title, WHITE, 640, 90 if cup else 130)
         track, laps, opponents = self.values[:3]
-        surface.blit(self.tracks[track].prepare().preview, (80, 200))
-        if self.mode != RANDOM:
+        if cup:
+            self._draw_cup_preview(surface)
+        else:
+            surface.blit(self.tracks[track].prepare().preview, (80, 200))
+        if not cup and self.mode != RANDOM:
             difficulty = self.tracks[track].difficulty
             label(f"Track {track + 1} of {len(self.tracks)}   /   {difficulty}",
                   small_font, YELLOW, 400, 552)
@@ -691,8 +911,10 @@ class RaceMenu:
         if self.mode == RANDOM:
             options.append(("COMPLEXITY", self.values[3]))
         if self.mode in CUP_MODES:
-            summary = ("3 Easy  /  4 Medium  /  3 High" if self.mode == RANDOM_CUP
-                       else f"All {len(self.tracks)} tracks in order")
+            summary = f"All {len(self.tracks)} tracks in order"
+            if self.mode == RANDOM_CUP:
+                levels = [t.difficulty for t in self.tracks]
+                summary = "  /  ".join(f"{levels.count(level)} {level}" for level in COMPLEXITIES)
             label(summary, font, WHITE, 996, 397)
             label("Points per race    10 / 6 / 4 / 2", small_font, YELLOW, 996, 428)
         elif self.mode == TRIAL:
@@ -714,11 +936,14 @@ class RaceMenu:
                       rect.right - 27, rect.centery)
 
         pygame.draw.rect(surface, YELLOW, self.start, border_radius=8)
-        label("START RACE", font, INK, *self.start.center)
+        label("START CUP" if cup else "START RACE", font, INK, *self.start.center)
+        if cup:
+            label(f"Starts at Race 1    •    {self.tracks[0].name}",
+                  small_font, WHITE, self.start.centerx, self.start.bottom + 27)
         if self.selected == "start":
             pygame.draw.rect(surface, WHITE, self.start.inflate(10, 10), 3, border_radius=12)
         label("Arrows or WASD to navigate     /     Enter or Space to select     /     Esc to go back",
-              small_font, WHITE, 640, 660)
+              small_font, WHITE, 640, 680 if self.mode == RANDOM_CUP else 660)
 
 
 class RandomMenu(RaceMenu):
@@ -726,10 +951,11 @@ class RandomMenu(RaceMenu):
         super().__init__(RANDOM)
         self.choices.append(COMPLEXITIES)
         self.values.append("Medium")
-        self.navigation = [*self.fields, "generate", "start", "seed", "copy"]
+        self.navigation = [*self.fields, "generate", "start", "seed", "copy", "paste"]
         self.start.top = 530
-        self.seed_box = pygame.Rect(80, 542, 400, 52)
-        self.copy_button = pygame.Rect(500, 542, 220, 52)
+        self.seed_box = pygame.Rect(80, 542, 300, 52)
+        self.copy_button = pygame.Rect(390, 542, 160, 52)
+        self.paste_button = pygame.Rect(560, 542, 160, 52)
         self.generate_button = pygame.Rect(792, 448, 408, 62)
         self.editing = False
         self.tracks = []
@@ -753,9 +979,9 @@ class RandomMenu(RaceMenu):
             track = generate_track(seed, self.values[3])
         self.seed = seed
         self.tracks = [track]
-        self.code = f"{self.values[3][0]}{self.seed}"
+        self.code = track_code(track)
         self.editing = False
-        self.message = "Click the seed to edit or paste"
+        self.seed_status = "Click the seed to edit or paste"
 
     def apply_seed(self):
         if not self.editing:
@@ -763,32 +989,18 @@ class RandomMenu(RaceMenu):
         return self.load_code(self.draft)
 
     def load_code(self, code):
-        # A copied code includes the level. Plain numbers use the selected level.
-        level = self.values[3]
-        for name in COMPLEXITIES:
-            if code.upper().startswith(name[0]):
-                level, code = name, code[1:]
-                break
-        if not code.isdecimal() or len(code) > 9:
-            self.message = "Enter 1 to 9 digits, optionally after E, M or H"
+        try:
+            seed, level = parse_track_code(code, self.values[3])
+        except ValueError:
+            self.seed_status = "Enter 1 to 9 digits, optionally after E, M or H"
             return False
         self.values[3] = level
-        self.generate(int(code))
+        self.generate(seed)
         return True
 
     def clipboard(self, paste=False):
-        try:
-            if not pygame.scrap.get_init():
-                pygame.scrap.init()
-            if paste:
-                data = pygame.scrap.get(pygame.SCRAP_TEXT) or pygame.scrap.get("UTF8_STRING") or b""
-                value = data.decode("ascii").replace("\x00", "").strip()
-                self.load_code(value)
-            elif self.apply_seed():
-                pygame.scrap.put(pygame.SCRAP_TEXT, self.code.encode() + b"\x00")
-                self.message = "Seed copied"
-        except (pygame.error, UnicodeError, AttributeError, NotImplementedError):
-            self.message = "Clipboard unavailable. Use the digits shown."
+        if paste or self.apply_seed():
+            self.share_seed(paste, track=True)
 
     @staticmethod
     def is_generate_key(event):
@@ -813,7 +1025,7 @@ class RandomMenu(RaceMenu):
                     self.draft = self.draft[:-1]
                 elif event.key == pygame.K_ESCAPE:
                     self.editing = False
-                    self.message = "Click the seed to edit or paste"
+                    self.seed_status = "Click the seed to edit or paste"
                 else:
                     char = getattr(event, "unicode", "").upper()
                     if not self.draft and char in ("E", "M", "H"):
@@ -825,8 +1037,8 @@ class RandomMenu(RaceMenu):
                 if self.selected == "generate":
                     self.generate()
                     return False
-                if self.selected == "copy":
-                    self.clipboard()
+                if self.selected in ("copy", "paste"):
+                    self.clipboard(self.selected == "paste")
                     return False
                 if self.selected == "seed":
                     self.begin_edit()
@@ -841,6 +1053,9 @@ class RandomMenu(RaceMenu):
             if self.generate_button.collidepoint(event.pos):
                 self.generate()
                 return False
+            if self.paste_button.collidepoint(event.pos):
+                self.clipboard(True)
+                return False
             if self.copy_button.collidepoint(event.pos):
                 self.clipboard()
                 return False
@@ -852,7 +1067,7 @@ class RandomMenu(RaceMenu):
         self.selected = "seed"
         self.editing = True
         self.draft = ""
-        self.message = "Enter to preview    /    Esc to cancel"
+        self.seed_status = "Enter to preview    /    Esc to cancel"
 
     def draw(self, surface):
         super().draw(surface)
@@ -860,14 +1075,16 @@ class RandomMenu(RaceMenu):
         label(surface, "GENERATE TRACK  [G]", font, INK, *self.generate_button.center)
         pygame.draw.rect(surface, (35, 46, 58), self.copy_button, border_radius=8)
         label(surface, "COPY SEED", small_font, YELLOW, *self.copy_button.center)
+        pygame.draw.rect(surface, (35, 46, 58), self.paste_button, border_radius=8)
+        label(surface, "PASTE SEED", small_font, YELLOW, *self.paste_button.center)
         pygame.draw.rect(surface, YELLOW if self.editing else WHITE, self.seed_box, 2, 8)
         for name, rect in (("generate", self.generate_button), ("copy", self.copy_button),
-                           ("seed", self.seed_box)):
+                           ("seed", self.seed_box), ("paste", self.paste_button)):
             if self.selected == name:
                 pygame.draw.rect(surface, WHITE, rect.inflate(10, 10), 3, border_radius=12)
         value = self.draft + "|" if self.editing else self.code
         label(surface, f"SEED   {value}", small_font, WHITE, *self.seed_box.center)
-        label(surface, self.message, small_font, WHITE, 400, 614)
+        label(surface, self.seed_status, small_font, WHITE, 400, 614)
 
 
 class Game:
@@ -1395,6 +1612,8 @@ async def main():
     while True:
         if sys.platform != "emscripten":
             clock.tick(FPS)
+        if isinstance(current, RaceMenu) and current.clipboard_pending:
+            current.poll_clipboard()
         suspended = minimized or (sys.platform == "emscripten" and document.hidden)
         for event in pygame.event.get():
             if event.type in (pygame.WINDOWMINIMIZED, pygame.WINDOWRESTORED):
@@ -1402,6 +1621,8 @@ async def main():
                 suspended = True
             if event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
                 event.pos = canvas_position(event.pos)
+            if isinstance(current, RaceMenu) and current.clipboard_pending and event.type != pygame.QUIT:
+                continue
             repeat.observe(event, current)
             if event.type == pygame.QUIT:
                 return
@@ -1432,8 +1653,10 @@ async def main():
                     setups[choice] = current
                 elif choice in setups:
                     current = setups[choice]
+                    current.selected = current.fields[0]
                     if choice == CUP:
                         current.values[0] = 0
+                        current.preview_index = 0
             elif isinstance(current, RaceMenu):
                 if (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
                         and not getattr(current, "editing", False)):

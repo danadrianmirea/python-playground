@@ -80,7 +80,52 @@ html, body {
     background: #141b23;
     color: #ffdb45;
 }
+#cupSeedDialog {
+    background: #141b23; color: #ffdb45; border: 0; border-radius: 12px;
+    padding: 24px; width: min(460px, 80vw);
+}
+#cupSeedDialog::backdrop { background: #000a; }
+#cupSeedDialog input { width: 100%; margin: 16px 0; padding: 10px; box-sizing: border-box; }
+#cupSeedDialog button { background: #ffdb45; padding: 8px 18px; border: 0; border-radius: 5px; }
 </style></head>"""),
+        ("</body>", """<dialog id="cupSeedDialog">
+<form method="dialog">
+    <label for="cupSeedInput"></label>
+    <input id="cupSeedInput" autocomplete="off" spellcheck="false" maxlength="160">
+    <button value="ok"></button>
+    <button value="cancel">Cancel</button>
+</form></dialog>
+<script>
+// Embedded games may lack clipboard permission. Let the player use native text selection.
+window.apexClipboard = async (action, code, kind) => {
+    window.apexClipboardResult = "";
+    const paste = action === "paste";
+    try {
+        if (paste) {
+            const text = await navigator.clipboard.readText();
+            window.apexClipboardResult = "paste:" + text.slice(0, 160);
+        } else {
+            await navigator.clipboard.writeText(code);
+            window.apexClipboardResult = "copied";
+        }
+    } catch {
+        const dialog = document.getElementById("cupSeedDialog");
+        const input = dialog.querySelector("input");
+        dialog.querySelector("label").textContent = paste ? "Paste a " + kind + " seed" : "Copy the selected " + kind + " seed";
+        dialog.querySelector("button").textContent = paste ? "Load " + kind : "Done";
+        dialog.returnValue = "";
+        input.readOnly = !paste;
+        input.value = paste ? "" : code;
+        dialog.onclose = () => {
+            window.apexClipboardResult = paste && dialog.returnValue === "ok"
+                ? "paste:" + input.value : "cancel";
+            document.getElementById("canvas").focus();
+        };
+        dialog.showModal();
+        input.select();
+    }
+};
+</script></body>"""),
     ):
         if old not in html:
             raise ValueError(f"Unexpected pygbag template, missing {old}")
