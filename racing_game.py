@@ -23,15 +23,25 @@ pygame.display.set_caption("Apex Rush")
 FPS = 60
 # Scale vehicle physics only. Countdown and lap timers use real time.
 RACE_PACE = 0.8
-DRIVE_KEYS = {
+DIRECTION_KEYS = {
     pygame.K_w: pygame.K_UP, pygame.K_s: pygame.K_DOWN,
     pygame.K_a: pygame.K_LEFT, pygame.K_d: pygame.K_RIGHT,
 }
 # Also recognize the physical WASD cluster on other keyboard layouts.
-DRIVE_SCANCODES = {
+DIRECTION_SCANCODES = {
     pygame.KSCAN_W: pygame.K_UP, pygame.KSCAN_S: pygame.K_DOWN,
     pygame.KSCAN_A: pygame.K_LEFT, pygame.KSCAN_D: pygame.K_RIGHT,
 }
+
+def direction_key(event):
+    """Use the same arrow and WASD bindings for driving and menu navigation."""
+    if event.key in DIRECTION_KEYS:
+        return DIRECTION_KEYS[event.key]
+    char = getattr(event, "unicode", "").lower()
+    if len(char) == 1 and ord(char) in DIRECTION_KEYS:
+        return DIRECTION_KEYS[ord(char)]
+    return DIRECTION_SCANCODES.get(getattr(event, "scancode", None), event.key)
+
 
 WHITE = (247, 246, 232)
 RED = (252, 50, 45)
@@ -557,8 +567,8 @@ class TitleMenu:
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 self.show_modes(False)
-            elif event.key in (pygame.K_UP, pygame.K_w, pygame.K_DOWN, pygame.K_s):
-                step = -1 if event.key in (pygame.K_UP, pygame.K_w) else 1
+            elif direction_key(event) in (pygame.K_UP, pygame.K_LEFT, pygame.K_DOWN, pygame.K_RIGHT):
+                step = -1 if direction_key(event) in (pygame.K_UP, pygame.K_LEFT) else 1
                 self.selected = (self.selected + step) % len(self.options)
             elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 return self.options[self.selected]
@@ -626,12 +636,13 @@ class RaceMenu:
         if event.type == pygame.KEYDOWN:
             if event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 return True
-            if event.key in (pygame.K_UP, pygame.K_w, pygame.K_DOWN, pygame.K_s):
-                step = -1 if event.key in (pygame.K_UP, pygame.K_w) else 1
+            key = direction_key(event)
+            if key in (pygame.K_UP, pygame.K_DOWN):
+                step = -1 if key == pygame.K_UP else 1
                 index = (self.fields.index(self.selected) + step) % len(self.fields)
                 self.selected = self.fields[index]
-            elif event.key in (pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d):
-                self.adjust(-1 if event.key in (pygame.K_LEFT, pygame.K_a) else 1)
+            elif key in (pygame.K_LEFT, pygame.K_RIGHT):
+                self.adjust(-1 if key == pygame.K_LEFT else 1)
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if self.start.collidepoint(event.pos):
                 return True
@@ -701,6 +712,7 @@ class RandomMenu(RaceMenu):
         self.copy_button = pygame.Rect(300, 542, 156, 52)
         self.generate_button = pygame.Rect(500, 448, 340, 62)
         self.editing = False
+        self.tracks = []
         self.generate()
 
     def adjust(self, step):
@@ -710,8 +722,17 @@ class RandomMenu(RaceMenu):
             self.generate(self.seed)
 
     def generate(self, seed=None):
-        self.seed = seed if seed is not None else random.randrange(10000000, 100000000)
-        self.tracks = [generate_track(self.seed, self.values[3])]
+        if seed is None:
+            # A different seed can still produce the same basic layout.
+            while True:
+                seed = random.randrange(10000000, 100000000)
+                track = generate_track(seed, self.values[3])
+                if not self.tracks or track.route != self.tracks[0].route:
+                    break
+        else:
+            track = generate_track(seed, self.values[3])
+        self.seed = seed
+        self.tracks = [track]
         self.code = f"{self.values[3][0]}{self.seed}"
         self.editing = False
         self.message = "Click the seed to edit or paste"
@@ -755,6 +776,10 @@ class RandomMenu(RaceMenu):
                 if event.key in (pygame.K_c, pygame.K_v):
                     self.clipboard(event.key == pygame.K_v)
                 return False
+            if (event.key == pygame.K_g or getattr(event, "scancode", None) == pygame.KSCAN_G
+                    or getattr(event, "unicode", "").lower() == "g"):
+                self.generate()
+                return False
             if self.editing:
                 if event.key == pygame.K_RETURN:
                     self.apply_seed()
@@ -769,9 +794,6 @@ class RandomMenu(RaceMenu):
                         self.draft = char
                     elif char.isdecimal() and len(self.draft.lstrip("EMH")) < 9:
                         self.draft += char
-                return False
-            if event.key == pygame.K_g:
-                self.generate()
                 return False
             if event.key == pygame.K_TAB:
                 self.begin_edit()
@@ -797,10 +819,10 @@ class RandomMenu(RaceMenu):
 
     def draw(self, surface):
         super().draw(surface)
-        for rect, text in [(self.generate_button, "GENERATE TRACK  [G]"),
-                           (self.copy_button, "COPY SEED")]:
-            pygame.draw.rect(surface, (35, 46, 58), rect, border_radius=8)
-            label(surface, text, small_font, YELLOW, *rect.center)
+        pygame.draw.rect(surface, YELLOW, self.generate_button, border_radius=8)
+        label(surface, "GENERATE TRACK  [G]", font, INK, *self.generate_button.center)
+        pygame.draw.rect(surface, (35, 46, 58), self.copy_button, border_radius=8)
+        label(surface, "COPY SEED", small_font, YELLOW, *self.copy_button.center)
         pygame.draw.rect(surface, YELLOW if self.editing else WHITE, self.seed_box, 2, 8)
         value = self.draft + "|" if self.editing else self.code
         label(surface, f"SEED   {value}", small_font, WHITE, *self.seed_box.center)
@@ -859,7 +881,7 @@ class Game:
 
     def _handle_pause(self, event):
         if event.type == pygame.KEYDOWN:
-            if event.key in (pygame.K_UP, pygame.K_DOWN, pygame.K_w, pygame.K_s):
+            if direction_key(event) in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT):
                 self.pause_choice = 1 - self.pause_choice
             elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 if self.pause_choice == 1:
@@ -905,7 +927,7 @@ class Game:
                     self.__init__(self.menu)
                 return
             scan = getattr(event, "scancode", None)
-            action = DRIVE_KEYS.get(event.key, DRIVE_SCANCODES.get(scan, event.key))
+            action = direction_key(event)
             self.held_keys[scan or event.key] = action
         elif event.type == pygame.KEYUP:
             self.held_keys.pop(getattr(event, "scancode", None) or event.key, None)
@@ -1213,7 +1235,7 @@ def main():
                 continue
             if not isinstance(current, Game):
                 if (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1) or (
-                    event.type == pygame.KEYDOWN and event.key in
+                    event.type == pygame.KEYDOWN and direction_key(event) in
                     (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT,
                      pygame.K_RETURN, pygame.K_SPACE, pygame.K_ESCAPE)
                 ):
