@@ -770,14 +770,20 @@ class RandomMenu(RaceMenu):
         except (pygame.error, UnicodeError):
             self.message = "Clipboard unavailable. Use the digits shown."
 
+    @staticmethod
+    def is_generate_key(event):
+        if getattr(event, "mod", 0) & (pygame.KMOD_CTRL | pygame.KMOD_META):
+            return False
+        return (event.key == pygame.K_g or getattr(event, "scancode", None) == pygame.KSCAN_G
+                or getattr(event, "unicode", "").lower() == "g")
+
     def handle_event(self, event):
         if event.type == pygame.KEYDOWN:
             if getattr(event, "mod", 0) & (pygame.KMOD_CTRL | pygame.KMOD_META):
                 if event.key in (pygame.K_c, pygame.K_v):
                     self.clipboard(event.key == pygame.K_v)
                 return False
-            if (event.key == pygame.K_g or getattr(event, "scancode", None) == pygame.KSCAN_G
-                    or getattr(event, "unicode", "").lower() == "g"):
+            if self.is_generate_key(event):
                 self.generate()
                 return False
             if self.editing:
@@ -1235,9 +1241,12 @@ def main():
                 continue
             if not isinstance(current, Game):
                 if (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1) or (
-                    event.type == pygame.KEYDOWN and direction_key(event) in
-                    (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT,
-                     pygame.K_RETURN, pygame.K_SPACE, pygame.K_ESCAPE)
+                    event.type == pygame.KEYDOWN and (
+                        direction_key(event) in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT,
+                                                 pygame.K_RIGHT, pygame.K_RETURN, pygame.K_SPACE,
+                                                 pygame.K_ESCAPE)
+                        or (isinstance(current, RandomMenu) and current.is_generate_key(event))
+                    )
                 ):
                     audio.play("click")
             if current is title:
