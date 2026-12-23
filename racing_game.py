@@ -393,7 +393,6 @@ class Car:
         self.x += math.cos(self.angle) * distance
         self.y += math.sin(self.angle) * distance
 
-        self.on_kerb = False
         self._resolve_track_contact(track)
         self._check_finish(previous_x, track)
 
@@ -424,6 +423,8 @@ class Car:
         return pygame.transform.rotozoom(self.sprite, -math.degrees(self.angle), 1)
 
     def _resolve_track_contact(self, track):
+        was_on_kerb = self.on_kerb
+        self.on_kerb = False
         position = Vector(self.x, self.y)
         inward = track.nearest(position) - position
         if inward.length() < track.width - 29:
@@ -443,7 +444,11 @@ class Car:
             self.y += inward.y
             rect.center = round(self.x), round(self.y)
         self.on_kerb = True
-        self.speed *= 0.94 ** RACE_PACE
+        # Apply the impact penalty once, then use normal kerb drag while sliding.
+        if self.is_player and not was_on_kerb:
+            self.speed *= 0.85
+        else:
+            self.speed *= 0.94 ** RACE_PACE
 
     def draw(self, surface):
         sprite = self._rotated_sprite()
