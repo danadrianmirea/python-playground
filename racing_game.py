@@ -24,7 +24,9 @@ pygame.display.set_caption("Apex Rush")
 
 # Game constants
 FPS = 60
-# Scale vehicle physics only. Countdown and lap timers use real time.
+# Ignore long interruptions instead of replaying seconds of stale input.
+MAX_FRAME_MS = 250
+# Scale vehicle physics only. Countdown and lap timers follow simulation time.
 RACE_PACE = 0.8
 DIRECTION_KEYS = {
     pygame.K_w: pygame.K_UP, pygame.K_s: pygame.K_DOWN,
@@ -346,14 +348,13 @@ class Car:
         self.acceleration = 0.15
         self.braking = 0.2
         self.friction = 0.05 * RACE_PACE
-        self.turn_speed = 0.04  # radians per frame
+        self.turn_speed = 0.04  # radians per simulation step
 
         self.sprite = formula_car(color)
         self.net_crossings = -1  # The grid is behind the stripe.
         self.laps_completed = 0
         self.total_laps = 5
         self.finished = False
-        self.started_at = None
         self.lap_started_at = 0
         self.best_lap = None
         self.on_kerb = False
@@ -373,15 +374,12 @@ class Car:
         if abs(self.speed) > 0.5:
             self.angle += self.turn_speed * RACE_PACE * (self.speed / self.max_speed)
 
-    def update(self, track):
+    def update(self, track, race_ms):
         """Update car position and state."""
         if self.finished:
             return
 
-        now = pygame.time.get_ticks()
-        if self.started_at is None:
-            self.started_at = now
-        self.race_time = now - self.started_at
+        self.race_time = race_ms
 
         # Apply friction
         if abs(self.speed) < self.friction:
@@ -498,11 +496,11 @@ class AICar(Car):
         self.steering_noise = random.uniform(-0.005, 0.005)
         self.target_index = 1
 
-    def update(self, track):
+    def update(self, track, race_ms):
         if self.finished:
             return
         previous_x = self.x
-        super().update(track)
+        super().update(track, race_ms)
 
         # Steering targets guide the AI only. Lap scoring never checks them.
         if self.target_index == 0:
@@ -887,7 +885,10 @@ class Game:
         self.game_over = False
         self.won = False
         self.held_keys = {}
-        self.paused_at = None
+        self.paused = False
+        self.last_frame_ms = pygame.time.get_ticks()
+        self.step_remainder = 0
+        self.race_steps = 0
         self.pause_choice = 0
         self.countdown = 3 * FPS
         self.go_frames = 0
@@ -918,11 +919,8 @@ class Game:
                      for i in range(len(self.PAUSE_OPTIONS)))
 
     def _resume(self):
-        duration = pygame.time.get_ticks() - self.paused_at
-        for car in self.cars:
-            if car.started_at is not None and not car.finished:
-                car.started_at += duration
-        self.paused_at = None
+        self.paused = False
+        self.last_frame_ms = pygame.time.get_ticks()
 
     def _select_pause_option(self, index):
         if index == 0:
@@ -952,14 +950,14 @@ class Game:
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
             if self.game_over or self.won:
                 return True
-            if self.paused_at is None:
-                self.paused_at = pygame.time.get_ticks()
+            if not self.paused:
+                self.paused = True
                 self.pause_choice = 0
                 self.held_keys.clear()
             else:
                 self._resume()
             return False
-        if self.paused_at is not None:
+        if self.paused:
             return self._handle_pause(event)
         if self.cup and (self.won or self.game_over):
             advance = (event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_SPACE))
@@ -984,17 +982,32 @@ class Game:
         elif event.type == pygame.KEYUP:
             self.held_keys.pop(getattr(event, "scancode", None) or event.key, None)
 
+    def advance(self, now_ms, suspended=False):
+        """Run fixed physics steps, retaining fractional steps across rendered frames."""
+        elapsed = now_ms - self.last_frame_ms
+        self.last_frame_ms = now_ms
+        if suspended or self.paused or self.game_over or self.won:
+            return
+        if not 0 < elapsed <= MAX_FRAME_MS:
+            return
+        # Accumulate in milliseconds times FPS so 1/60 s never rounds to 16 ms.
+        steps, self.step_remainder = divmod(self.step_remainder + elapsed * FPS, 1000)
+        for _ in range(steps):
+            self.update()
+
     def update(self):
-        """Update game state."""
-        if self.paused_at is not None or self.game_over or self.won:
+        """Advance the entire race by one fixed simulation step."""
+        if self.paused or self.game_over or self.won:
             return
 
         if self.countdown > 0:
             self.countdown -= 1
-            if self.countdown:
-                return
-            self.go_frames = FPS * 3 // 4
-        elif self.go_frames:
+            if not self.countdown:
+                self.go_frames = FPS * 3 // 4
+            return
+        self.race_steps += 1
+        race_ms = self.race_steps * 1000 // FPS
+        if self.go_frames:
             self.go_frames -= 1
 
         actions = self.held_keys.values()
@@ -1008,14 +1021,14 @@ class Game:
             self.player.turn_right()
 
         # Update player
-        self.player.update(self.track)
+        self.player.update(self.track, race_ms)
 
         # Update AI cars
         for car in self.cars:
             if car.is_player:
                 continue
             car.update_ai(self.track)
-            car.update(self.track)
+            car.update(self.track, race_ms)
 
         # Check finish
         finished_cars = [c for c in self.cars if c.finished and c not in self.finished_positions]
@@ -1049,7 +1062,7 @@ class Game:
         self._draw_hud(hud)
         if self.cup and (self.won or self.game_over):
             self._draw_standings(surface)
-        elif self.paused_at is not None:
+        elif self.paused:
             self._draw_pause(surface)
         elif self.countdown or self.go_frames:
             self._draw_start_overlay(surface)
@@ -1243,7 +1256,7 @@ class RaceAudio:
             self.count = None
             self.laps = 0
             self.finished = False
-        if game.paused_at is not None:
+        if game.paused:
             pygame.mixer.stop()
             return
         count = math.ceil(game.countdown / FPS)
@@ -1282,7 +1295,7 @@ class MenuRepeat:
                 self.held = None
         elif event.type == pygame.KEYDOWN:
             self.held = None
-            if isinstance(current, Game) and current.paused_at is None:
+            if isinstance(current, Game) and not current.paused:
                 return
             if getattr(current, "editing", False):
                 return
@@ -1349,10 +1362,18 @@ async def main():
     setups[RANDOM] = RandomMenu()
     current = title
     repeat = MenuRepeat()
+    minimized = False
+    if sys.platform == "emscripten":
+        import platform
+        document = platform.document
     while True:
         if sys.platform != "emscripten":
             clock.tick(FPS)
+        suspended = minimized or (sys.platform == "emscripten" and document.hidden)
         for event in pygame.event.get():
+            if event.type in (pygame.WINDOWMINIMIZED, pygame.WINDOWRESTORED):
+                minimized = event.type == pygame.WINDOWMINIMIZED
+                suspended = True
             if event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
                 event.pos = canvas_position(event.pos)
             repeat.observe(event, current)
@@ -1404,7 +1425,9 @@ async def main():
                 audio.play("click")
 
         if isinstance(current, Game):
-            current.update()
+            if suspended:
+                current.held_keys.clear()
+            current.advance(pygame.time.get_ticks(), suspended)
         audio.update(current if isinstance(current, Game) else None)
         current.draw(screen)
         if current is title and audio.enabled:
