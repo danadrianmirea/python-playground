@@ -128,44 +128,51 @@ TRACKS = [
 ]
 
 
-def generate_track(seed):
-    """Build a reproducible loop around the fixed start grid."""
-    rng = random.Random(seed)
-    pick = rng.randint
-    while True:
-        width = pick(55, 66)
-        # Work clockwise. Each side can bow out or turn back into the infield.
-        corners = [(pick(90, 215), TOP), (410, TOP), (pick(650, 805), TOP)]
-        for side in (1, -1):
-            edge = pick(760, 822)
-            if rng.randrange(3):
-                bend = [(edge, pick(170, 260)), (pick(515, 715), pick(310, 410)),
-                        (edge, pick(495, 590))]
-            else:
-                bend = [(edge, pick(260, 440))]
-            if side == 1:
-                corners.extend(bend)
-                corners.append((pick(640, 775), pick(540, 625)))
-                center = pick(355, 545)
-                if rng.randrange(2):
-                    corners.extend([(center + 98, 620), (center + 85, pick(245, 465)),
-                                    (center - 85, pick(250, 455)), (center - 98, 620)])
-                else:
-                    corners.append((center, pick(300, 625)))
-                corners.append((pick(115, 265), pick(530, 625)))
-            else:
-                corners.extend((WORLD_WIDTH - x, y) for x, y in reversed(bend))
+COMPLEXITIES = ("Easy", "Medium", "High")
 
-        track = Track(f"Seed {seed}", width, rounded_loop(corners))
-        # Reject near crossings and turns too tight for the steering model.
-        if any(n.distance_to(track.normals[i-1]) > 0.31
-               for i, n in enumerate(track.normals)):
-            continue
-        path = track.path[::3]
-        gap = (2 * width + 26) ** 2
-        if all(p.distance_squared_to(q) > gap for i, p in enumerate(path)
-               for q in path[i+11:len(path)+i-10]):
-            return track
+
+def circuit_routes():
+    """Enumerate simple loops on a 6 by 4 grid, reserving the top straight."""
+    routes = {level: [] for level in COMPLEXITIES}
+    path = [(1, 0), (2, 0), (3, 0), (4, 0)]
+
+    def extend(x, y):
+        for dx, dy in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+            cell = (x + dx, y + dy)
+            if cell == path[0]:
+                if len(path) < 16 or max(p[1] for p in path) < 3:
+                    continue
+                turns = sum(a[0] != c[0] and a[1] != c[1]
+                            for a, c in zip(path, path[2:] + path[:2]))
+                if turns <= 6:
+                    routes["Easy"].append(tuple(path))
+                elif turns <= 10:
+                    routes["Medium"].append(tuple(path))
+                elif turns >= 14:
+                    routes["High"].append(tuple(path))
+            elif 0 <= cell[0] < 6 and 0 <= cell[1] < 4 and cell not in path:
+                path.append(cell)
+                extend(*cell)
+                path.pop()
+
+    extend(*path[-1])
+    return routes
+
+
+ROUTES = circuit_routes()
+
+
+def generate_track(seed, complexity="Medium"):
+    """Vary the loop, road width and corner positions without moving the grid."""
+    rng = random.Random(seed)
+    route = rng.choice(ROUTES[complexity])
+    width = rng.randint(50, 54) if complexity == "High" else rng.randint(55, 59)
+    corners = []
+    for x, y in route:
+        px = 90 + 144 * x + rng.randint(-10, 10)
+        py = TOP + 158 * y + (rng.randint(-10, 10) if y else 0)
+        corners.append((px, py))
+    return Track(f"Seed {complexity[0]}{seed}", width, rounded_loop(corners))
 
 
 def landscape(track):
@@ -521,7 +528,7 @@ class RaceMenu:
         opponents = (0, 1, 2, 3) if mode == RANDOM else (1, 2, 3)
         self.choices = [range(len(self.tracks)), laps, opponents]
         self.values = [0, laps[0], 3]
-        self.fields = {TRIAL: [0, 1], SINGLE: [0, 1, 2], CUP: [1, 2], RANDOM: [1, 2]}[mode]
+        self.fields = {TRIAL: [0, 1], SINGLE: [0, 1, 2], CUP: [1, 2], RANDOM: [3, 1, 2]}[mode]
         self.selected = self.fields[0]
         self.rows = {field: pygame.Rect(500, 220 + i * 76, 340, 62)
                      for i, field in enumerate(self.fields)}
@@ -564,7 +571,7 @@ class RaceMenu:
             surface.blit(text, text.get_rect(center=(x, y)))
 
         label(self.mode.upper(), self.title, WHITE, 450, 138)
-        track, laps, opponents = self.values
+        track, laps, opponents = self.values[:3]
         surface.blit(self.tracks[track].prepare().preview, (60, 220))
         if self.mode != RANDOM:
             difficulty = ("Easy", "Intermediate", "Advanced", "Expert")[track]
@@ -572,6 +579,8 @@ class RaceMenu:
                   small_font, YELLOW, 258, 552)
         options = [("TRACK", self.tracks[track].name), ("LAPS", "Infinite" if laps is None else str(laps)),
                    ("OPPONENTS", str(opponents))]
+        if self.mode == RANDOM:
+            options.append(("COMPLEXITY", self.values[3]))
         if self.mode == CUP:
             label("All four tracks in order", font, WHITE, 670, 397)
             label("Points per race    10 / 6 / 4 / 2", small_font, YELLOW, 670, 428)
@@ -602,25 +611,45 @@ class RaceMenu:
 class RandomMenu(RaceMenu):
     def __init__(self):
         super().__init__(RANDOM)
+        self.choices.append(COMPLEXITIES)
+        self.values.append("Medium")
+        self.start.top = 530
         self.seed_box = pygame.Rect(60, 542, 230, 52)
         self.copy_button = pygame.Rect(300, 542, 156, 52)
-        self.generate_button = pygame.Rect(500, 377, 340, 62)
+        self.generate_button = pygame.Rect(500, 448, 340, 62)
         self.editing = False
         self.generate()
 
+    def adjust(self, step):
+        previous = self.values[3]
+        super().adjust(step)
+        if previous != self.values[3]:
+            self.generate(self.seed)
+
     def generate(self, seed=None):
         self.seed = seed if seed is not None else random.randrange(10000000, 100000000)
-        self.tracks = [generate_track(self.seed)]
+        self.tracks = [generate_track(self.seed, self.values[3])]
+        self.code = f"{self.values[3][0]}{self.seed}"
         self.editing = False
         self.message = "Click the seed to edit or paste"
 
     def apply_seed(self):
         if not self.editing:
             return True
-        if not self.draft:
-            self.message = "Enter up to 9 digits"
+        return self.load_code(self.draft)
+
+    def load_code(self, code):
+        # A copied code includes the level. Plain numbers use the selected level.
+        level = self.values[3]
+        for name in COMPLEXITIES:
+            if code.upper().startswith(name[0]):
+                level, code = name, code[1:]
+                break
+        if not code.isdecimal() or len(code) > 9:
+            self.message = "Enter 1 to 9 digits, optionally after E, M or H"
             return False
-        self.generate(int(self.draft))
+        self.values[3] = level
+        self.generate(int(code))
         return True
 
     def clipboard(self, paste=False):
@@ -630,12 +659,9 @@ class RandomMenu(RaceMenu):
             if paste:
                 data = pygame.scrap.get(pygame.SCRAP_TEXT) or pygame.scrap.get("UTF8_STRING") or b""
                 value = data.decode("ascii").replace("\x00", "").strip()
-                if not value.isdigit() or len(value) > 9:
-                    self.message = "Paste a seed of 1 to 9 digits"
-                    return
-                self.generate(int(value))
+                self.load_code(value)
             elif self.apply_seed():
-                pygame.scrap.put(pygame.SCRAP_TEXT, str(self.seed).encode() + b"\x00")
+                pygame.scrap.put(pygame.SCRAP_TEXT, self.code.encode() + b"\x00")
                 self.message = "Seed copied"
         except (pygame.error, UnicodeError):
             self.message = "Clipboard unavailable. Use the digits shown."
@@ -654,8 +680,12 @@ class RandomMenu(RaceMenu):
                 elif event.key == pygame.K_ESCAPE:
                     self.editing = False
                     self.message = "Click the seed to edit or paste"
-                elif getattr(event, "unicode", "").isdecimal() and len(self.draft) < 9:
-                    self.draft += event.unicode
+                else:
+                    char = getattr(event, "unicode", "").upper()
+                    if not self.draft and char in ("E", "M", "H"):
+                        self.draft = char
+                    elif char.isdecimal() and len(self.draft.lstrip("EMH")) < 9:
+                        self.draft += char
                 return False
             if event.key == pygame.K_g:
                 self.generate()
@@ -689,8 +719,8 @@ class RandomMenu(RaceMenu):
             pygame.draw.rect(surface, (35, 46, 58), rect, border_radius=8)
             label(surface, text, small_font, YELLOW, *rect.center)
         pygame.draw.rect(surface, YELLOW if self.editing else WHITE, self.seed_box, 2, 8)
-        value = self.draft + "|" if self.editing else str(self.seed)
-        label(surface, f"SEED   {value}", font, WHITE, *self.seed_box.center)
+        value = self.draft + "|" if self.editing else self.code
+        label(surface, f"SEED   {value}", small_font, WHITE, *self.seed_box.center)
         label(surface, self.message, small_font, WHITE, 258, 614)
 
 
@@ -699,7 +729,7 @@ class Game:
 
     def __init__(self, menu, championship=None):
         self.menu = menu
-        track, laps, opponents = menu.values
+        track, laps, opponents = menu.values[:3]
         self.cup = championship
         if menu.mode == CUP:
             self.cup = championship or Championship()
@@ -1097,7 +1127,8 @@ def main():
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return
-            if event.type == pygame.KEYDOWN and event.key == pygame.K_m:
+            if (event.type == pygame.KEYDOWN and event.key == pygame.K_m
+                    and not getattr(current, "editing", False)):
                 audio.toggle()
                 continue
             if not isinstance(current, Game):
