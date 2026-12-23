@@ -96,7 +96,7 @@ class Track:
         self.name = name
         self.width = width
         self.path = sample_loop(curve)
-        self.waypoints = self.path[::8]
+        self.ai_targets = self.path[::8]
         self.normals = [(self.path[(i+1) % len(self.path)] - self.path[i-1]).normalize().rotate(90)
                         for i in range(len(self.path))]
         self.background = None
@@ -109,6 +109,19 @@ class Track:
 
     def nearest(self, position):
         return min(self.path, key=position.distance_squared_to)
+
+    def path_index(self, car):
+        return self.path.index(self.nearest(Vector(car.x, car.y)))
+
+    def progress(self, car):
+        """Estimate race order from the centerline, independently of lap scoring."""
+        i = self.path_index(car)
+        point = self.path[i]
+        tangent = self.normals[i].rotate(-90)
+        fraction = (Vector(car.x, car.y) - point).dot(tangent) / 8
+        if i == 0 and car.x < FINISH[0]:
+            i = len(self.path)
+        return car.net_crossings + (i + fraction) / len(self.path)
 
     def edge(self, offset):
         return [p + n * offset for p, n in zip(self.path, self.normals)]
@@ -307,7 +320,7 @@ class Car:
         self.turn_speed = 0.04  # radians per frame
 
         self.sprite = formula_car(color)
-        self.current_waypoint = 1
+        self.net_crossings = -1  # The grid is behind the stripe.
         self.laps_completed = 0
         self.total_laps = 5
         self.finished = False
@@ -356,22 +369,30 @@ class Car:
 
         self.on_kerb = False
         self._resolve_track_contact(track)
-        track_waypoints = track.waypoints
+        self._check_finish(previous_x, track)
 
-        target = track_waypoints[self.current_waypoint]
-        if self.current_waypoint == 0:
-            if abs(self.y - TOP) <= track.width and previous_x < FINISH[0] <= self.x:
-                duration = self.race_time - self.lap_started_at
-                if self.best_lap is None or duration < self.best_lap:
-                    self.best_lap = duration
-                self.laps_completed += 1
-                self.current_waypoint = 1
-                if self.laps_completed == self.total_laps:
-                    self.finished = True
-                else:
-                    self.lap_started_at = self.race_time
-        elif target.distance_to((self.x, self.y)) < track.width:
-            self.current_waypoint = (self.current_waypoint+1) % len(track_waypoints)
+    def _check_finish(self, previous_x, track):
+        line_x, line_y = FINISH
+        if abs(self.y - line_y) > track.width:
+            return
+        if self.x < line_x <= previous_x:
+            self.net_crossings -= 1
+            return
+        if not previous_x < line_x <= self.x:
+            return
+
+        self.net_crossings += 1
+        # Re-crossing after reversing must not award a lap or reset its timer.
+        if self.net_crossings <= self.laps_completed:
+            return
+        duration = self.race_time - self.lap_started_at
+        if self.best_lap is None or duration < self.best_lap:
+            self.best_lap = duration
+        self.laps_completed += 1
+        if self.laps_completed == self.total_laps:
+            self.finished = True
+        else:
+            self.lap_started_at = self.race_time
 
     def _rotated_sprite(self):
         return pygame.transform.rotozoom(self.sprite, -math.degrees(self.angle), 1)
@@ -441,14 +462,27 @@ class AICar(Car):
             base_speed = 5.5 + random.uniform(0.3, 0.8)
         self.max_speed = base_speed * speed_factor
         self.steering_noise = random.uniform(-0.005, 0.005)
+        self.target_index = 1
 
-    def update_ai(self, waypoints):
+    def update(self, track):
+        if self.finished:
+            return
+        previous_x = self.x
+        super().update(track)
+
+        # Steering targets guide the AI only. Lap scoring never checks them.
+        if self.target_index == 0:
+            if previous_x < FINISH[0] <= self.x and abs(self.y - TOP) <= track.width:
+                self.target_index = 1
+        elif track.ai_targets[self.target_index].distance_to((self.x, self.y)) < track.width:
+            self.target_index = (self.target_index + 1) % len(track.ai_targets)
+
+    def update_ai(self, track):
         """AI steering logic."""
         if self.finished:
             return
 
-        # Look ahead to the current target waypoint
-        target = waypoints[self.current_waypoint]
+        target = track.ai_targets[self.target_index]
 
         # Calculate angle to target
         dx = target[0] - self.x
@@ -765,7 +799,6 @@ class Game:
         elif menu.mode == TRIAL:
             opponents = 0
         self.track = menu.tracks[track].prepare()
-        self.waypoints = self.track.waypoints
         self.game_over = False
         self.won = False
         self.held_keys = {}
@@ -887,7 +920,7 @@ class Game:
         for car in self.cars:
             if car.is_player:
                 continue
-            car.update_ai(self.waypoints)
+            car.update_ai(self.track)
             car.update(self.track)
 
         # Check finish
@@ -987,16 +1020,12 @@ class Game:
         self.player.draw(surface)
 
     def _draw_hud(self, surface):
-        def progress(car):
-            index = car.current_waypoint
-            distance = self.waypoints[index].distance_to((car.x, car.y))
-            return car.laps_completed, index or len(self.waypoints), -distance
-
         if self.player.finished:
             position = self.finished_positions.index(self.player) + 1
         else:
+            player_progress = self.track.progress(self.player)
             position = len(self.finished_positions) + 1 + sum(
-                progress(c) > progress(self.player) for c in self.cars if not c.finished)
+                self.track.progress(c) > player_progress for c in self.cars if not c.finished)
         lap = self.player.laps_completed + 1
         limit = self.player.total_laps
         lap_display = str(lap) if limit is None else f"{min(lap, limit)} / {limit}"
