@@ -74,6 +74,45 @@ def web(stage):
     )]
 
 
+def write_linux_launcher(release):
+    """Keep the local Wine launcher outside the Windows download."""
+    launcher = release / "play.sh"
+    launcher.write_text('''#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+base="$HOME/.local/share/apex-rush"
+export WINEPREFIX="$base/prefix"
+export WINELOADER="$base/usr/lib/wine/wine64"
+export WINESERVER="$base/usr/lib/wine/wineserver64"
+export WINEDEBUG="-all"
+exec "$WINELOADER" "$PWD/ApexRush.exe" "$@"
+''', encoding="utf-8")
+    launcher.chmod(0o755)
+
+
+def write_web_launcher(release):
+    """Preview the packaged files locally without adding the launcher to itch.io."""
+    launcher = release / "play.sh"
+    launcher.write_text('''#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+exec python3 - <<'PY'
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import webbrowser
+
+with ThreadingHTTPServer(("127.0.0.1", 0), SimpleHTTPRequestHandler) as server:
+    url = f"http://127.0.0.1:{server.server_port}/"
+    print(f"Apex Rush at {url}  (Ctrl+C to stop)", flush=True)
+    try:
+        webbrowser.open_new_tab(url)
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("Preview stopped.")
+PY
+''', encoding="utf-8")
+    launcher.chmod(0o755)
+
+
 def main():
     DIST.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=DIST) as folder:
@@ -95,6 +134,10 @@ def main():
             for file in files:
                 file.replace(release / file.name)
             archive.replace(DIST / archive.name)
+            if target == "Windows" and sys.platform == "linux" and (TOOLS / "usr/lib/wine/wine64").is_file():
+                write_linux_launcher(release)
+            elif target == "Web":
+                write_web_launcher(release)
             print("Created", DIST / archive.name, flush=True)
 
 
