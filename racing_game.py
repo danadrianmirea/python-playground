@@ -12,13 +12,11 @@ pygame.mixer.pre_init(44100, -16, 2, 512)
 pygame.init()
 
 # Keep world coordinates independent of the HUD.
-WORLD_WIDTH = 900
-WORLD_HEIGHT = 700
-WORLD_SIZE = (WORLD_WIDTH, WORLD_HEIGHT)
+CANVAS_SIZE = (1280, 720)
 HUD_HEIGHT = 64
-CANVAS_SIZE = (WORLD_WIDTH, WORLD_HEIGHT + HUD_HEIGHT)
-START_WINDOW_SIZE = (1280, 720)
-window = pygame.display.set_mode(START_WINDOW_SIZE, pygame.RESIZABLE)
+WORLD_WIDTH, WORLD_HEIGHT = CANVAS_SIZE[0], CANVAS_SIZE[1] - HUD_HEIGHT
+WORLD_SIZE = (WORLD_WIDTH, WORLD_HEIGHT)
+window = pygame.display.set_mode(CANVAS_SIZE, pygame.RESIZABLE)
 screen = pygame.Surface(CANVAS_SIZE).convert()
 pygame.display.set_caption("Apex Rush")
 
@@ -59,9 +57,9 @@ marker_font = pygame.font.Font(None, 19)
 clock = pygame.time.Clock()
 
 Vector = pygame.Vector2
-TOP = 135
-FINISH = (480, TOP)
-GRID = [(428, TOP - 30), (404, TOP + 30), (366, TOP - 30), (342, TOP + 30)]
+TOP = 98
+FINISH = (685, TOP)
+GRID = [(633, TOP - 30), (609, TOP + 30), (571, TOP - 30), (547, TOP + 30)]
 
 
 def rounded_loop(corners):
@@ -78,8 +76,8 @@ def rounded_loop(corners):
 
 
 def oval():
-    return [Vector(x, 350) + Vector(215, 0).rotate(angle)
-            for x, start in [(590, -90), (310, 90)]
+    return [Vector(x, TOP + 215) + Vector(215, 0).rotate(angle)
+            for x, start in [(960, -90), (320, 90)]
             for angle in range(start, start+181, 2)]
 
 
@@ -117,7 +115,7 @@ class Track:
     def prepare(self):
         if self.background is None:
             self.background = landscape(self)
-            self.preview = pygame.transform.smoothscale(self.background, (396, 308))
+            self.preview = pygame.transform.smoothscale(self.background, (640, 328))
         return self
 
     def nearest(self, position):
@@ -148,38 +146,38 @@ def circuit(name, difficulty, width, corners):
 TRACKS = [
     Track("Park Oval", 78, oval(), "Easy"),
     circuit("Sunset Bay", "Easy", 74, [
-        (115, 135), (410, 135), (790, 135), (810, 315), (540, 610),
-        (340, 620), (95, 360)]),
+        (138, 98), (580, 98), (1150, 98), (1180, 278), (775, 558),
+        (475, 568), (108, 323)]),
     circuit("Meadow Loop", "Easy", 70, [
-        (185, 135), (410, 135), (710, 135), (820, 240), (750, 610),
-        (345, 610), (300, 410), (80, 415), (105, 235)]),
+        (242, 98), (580, 98), (1030, 98), (1195, 203), (1090, 573),
+        (482, 573), (415, 373), (85, 378), (122, 198)]),
     circuit("Twin Lakes", "Medium", 65, [
-        (120, 135), (410, 135), (765, 135), (830, 540), (655, 625),
-        (460, 315), (245, 625), (70, 555)]),
+        (145, 98), (580, 98), (1112, 98), (1210, 503), (948, 588),
+        (655, 278), (332, 588), (70, 518)]),
     circuit("Falcon Point", "Medium", 62, [
-        (125, 135), (410, 135), (795, 135), (820, 310), (475, 290),
-        (470, 450), (790, 445), (760, 639), (180, 615), (70, 400)]),
+        (152, 98), (580, 98), (1158, 98), (1195, 273), (678, 253),
+        (670, 413), (1150, 408), (1105, 586), (235, 566), (70, 363)]),
     circuit("Mill Creek", "Medium", 60, [
-        (100, 135), (410, 135), (605, 135), (635, 320), (830, 300),
-        (795, 620), (520, 605), (415, 330), (260, 610), (80, 575),
-        (70, 453), (280, 340), (65, 245)]),
+        (115, 98), (580, 98), (872, 98), (918, 283), (1210, 263),
+        (1158, 583), (745, 568), (588, 293), (355, 573), (85, 538),
+        (70, 416), (385, 303), (62, 208)]),
     circuit("Harbor S", "Medium", 58, [
-        (95, 135), (410, 135), (800, 135), (815, 300), (315, 284),
-        (285, 471), (785, 450), (820, 625), (440, 615), (80, 610)]),
+        (108, 98), (580, 98), (1165, 98), (1188, 263), (438, 247),
+        (392, 434), (1142, 413), (1195, 588), (625, 578), (85, 573)]),
     circuit("Copper Pass", "Hard", 55, [
-        (105, 135), (410, 135), (650, 135), (620, 305), (830, 285),
-        (805, 615), (640, 625), (620, 420), (460, 465), (485, 615),
-        (230, 605), (255, 430), (65, 465), (105, 300)]),
+        (122, 98), (580, 98), (940, 98), (895, 268), (1210, 248),
+        (1172, 578), (925, 588), (895, 383), (655, 428), (692, 578),
+        (310, 568), (348, 393), (62, 428), (122, 263)]),
     circuit("Switchback", "Hard", 53, [
-        (85, 135), (410, 135), (810, 135), (820, 305), (620, 280),
-        (645, 445), (820, 465), (805, 620), (460, 605), (480, 295),
-        (310, 285), (322, 620), (70, 600), (70, 465), (177, 440),
-        (172, 290), (70, 310)]),
+        (92, 98), (580, 98), (1180, 98), (1195, 268), (895, 243),
+        (932, 408), (1195, 428), (1172, 583), (655, 568), (685, 258),
+        (430, 248), (448, 583), (70, 563), (70, 428), (230, 403),
+        (223, 253), (70, 273)]),
     circuit("Summit GP", "Hard", 50, [
-        (90, 135), (410, 135), (815, 135), (805, 370), (820, 620),
-        (540, 595), (505, 455), (675, 460), (665, 280), (365, 315),
-        (395, 605), (90, 625), (75, 455), (240, 460), (240, 285),
-        (90, 310)]),
+        (100, 98), (580, 98), (1188, 98), (1172, 333), (1195, 583),
+        (775, 558), (722, 418), (978, 423), (962, 243), (512, 278),
+        (558, 568), (100, 588), (78, 418), (325, 423), (325, 248),
+        (100, 273)]),
 ]
 
 
@@ -224,7 +222,7 @@ def generate_track(seed, complexity="Medium"):
     width = rng.randint(50, 54) if complexity == "High" else rng.randint(55, 59)
     corners = []
     for x, y in route:
-        px = 90 + 144 * x + rng.randint(-10, 10)
+        px = 100 + 216 * x + rng.randint(-10, 10)
         py = TOP + 158 * y + (rng.randint(-10, 10) if y else 0)
         corners.append((px, py))
     track = Track(f"Seed {complexity[0]}{seed}", width, rounded_loop(corners), complexity)
@@ -252,12 +250,12 @@ def landscape(track):
     ground.fill((74, 145, 71))
     for x in range(0, WORLD_WIDTH, 84):
         ground.fill((79, 151, 74), (x, 0, 42, WORLD_HEIGHT))
-    for _ in range(29000):
+    for _ in range(39000):
         x, y = rng.randrange(WORLD_WIDTH), rng.randrange(WORLD_HEIGHT)
         shade = rng.choice([(62, 132, 64), (103, 164, 77), (88, 155, 69)])
         pygame.draw.line(ground, shade, (x, y), (x+1, y-rng.randrange(3)))
 
-    for _ in range(320):
+    for _ in range(425):
         x, y = rng.randrange(WORLD_WIDTH), rng.randrange(WORLD_HEIGHT)
         r = rng.randint(10, 23)
         pos = Vector(x, y)
@@ -285,7 +283,7 @@ def landscape(track):
             color = RED if bend and i % 4 < 2 else WHITE
             pygame.draw.polygon(road, color, [edge[i-1], border[i-1], border[i], edge[i]])
     track.mask = pygame.mask.from_surface(asphalt)
-    for _ in range(90000):
+    for _ in range(120000):
         x, y = rng.randrange(WORLD_WIDTH), rng.randrange(WORLD_HEIGHT)
         if track.mask.get_at((x, y)):
             v = rng.randint(55, 84)
@@ -546,7 +544,7 @@ RANDOM_CUP = "Random Cup"
 CUP_MODES = (CUP, RANDOM_CUP)
 RANDOM = "Random Track"
 POINTS = (10, 6, 4, 2)
-CONTINUE = pygame.Rect(300, 608, 300, 58)
+CONTINUE = pygame.Rect(490, 608, 300, 58)
 
 
 def label(surface, message, face, color, x, y):
@@ -557,18 +555,26 @@ def label(surface, message, face, color, x, y):
 class TitleMenu:
     def __init__(self):
         image = pygame.image.load(Path(__file__).with_name("assets") / "apex.png").convert()
-        self.poster = pygame.transform.smoothscale(image, screen.get_size())
+        self.poster = pygame.Surface(CANVAS_SIZE).convert()
+        # Anchor the car on the right and blend the sky into the menu.
+        art = pygame.transform.smoothscale(image, (960, 816))
+        self.poster.fill(art.get_at((0, 250)))
+        art = art.convert_alpha()
+        for x in range(160):
+            art.fill((255, 255, 255, round(255 * x / 159)), (x, 0, 1, 816),
+                     pygame.BLEND_RGBA_MULT)
+        self.poster.blit(art, (320, -56))
         title = pygame.font.Font(None, 115)
         title.set_italic(True)
         for word, color, y in [("APEX", WHITE, 161), ("RUSH", YELLOW, 237)]:
-            label(self.poster, word, title, color, 185, y)
+            label(self.poster, word, title, color, 210, y)
         self.show_modes(False)
 
     def show_modes(self, choosing):
         self.choosing = choosing
         self.options = (TRIAL, SINGLE, CUP, RANDOM_CUP, RANDOM) if choosing else ("New Game", "Exit")
         self.selected = 0
-        self.buttons = [pygame.Rect(49, (305 if choosing else 335) + i * 64, 235, 54)
+        self.buttons = [pygame.Rect(70, (305 if choosing else 335) + i * 64, 280, 54)
                         for i in range(len(self.options))]
 
     def handle_event(self, event):
@@ -595,7 +601,7 @@ class TitleMenu:
             pygame.draw.rect(surface, YELLOW if active else WHITE, button, 2, border_radius=5)
             label(surface, self.options[i].upper(), font, INK if active else WHITE, *button.center)
         if self.choosing:
-            label(surface, "ESC   /   BACK", small_font, WHITE, 166, 650)
+            label(surface, "ESC   /   BACK", small_font, WHITE, 210, 646)
 
 
 class Championship:
@@ -629,10 +635,10 @@ class RaceMenu:
         self.values = [0, 5, 3]
         self.fields = {TRIAL: [0, 1], SINGLE: [0, 1, 2], CUP: [1, 2], RANDOM_CUP: [1, 2], RANDOM: [3, 1, 2]}[mode]
         self.selected = self.fields[0]
-        self.rows = {field: pygame.Rect(500, 220 + i * 76, 340, 62)
+        self.rows = {field: pygame.Rect(792, 220 + i * 76, 408, 62)
                      for i, field in enumerate(self.fields)}
         self.navigation = [*self.fields, "start"]
-        self.start = pygame.Rect(500, 464, 340, 64)
+        self.start = pygame.Rect(792, 464, 408, 64)
         self.title = pygame.font.Font(None, 68)
 
     def adjust(self, step):
@@ -671,13 +677,13 @@ class RaceMenu:
             text = face.render(message, True, color)
             surface.blit(text, text.get_rect(center=(x, y)))
 
-        label(self.mode.upper(), self.title, WHITE, 450, 138)
+        label(self.mode.upper(), self.title, WHITE, 640, 130)
         track, laps, opponents = self.values[:3]
-        surface.blit(self.tracks[track].prepare().preview, (60, 220))
+        surface.blit(self.tracks[track].prepare().preview, (80, 200))
         if self.mode != RANDOM:
             difficulty = self.tracks[track].difficulty
             label(f"Track {track + 1} of {len(self.tracks)}   /   {difficulty}",
-                  small_font, YELLOW, 258, 552)
+                  small_font, YELLOW, 400, 552)
         options = [("TRACK", self.tracks[track].name), ("LAPS", "Infinite" if laps is None else str(laps)),
                    ("OPPONENTS", str(opponents))]
         if self.mode == RANDOM:
@@ -685,11 +691,11 @@ class RaceMenu:
         if self.mode in CUP_MODES:
             summary = ("3 Easy  /  4 Medium  /  3 High" if self.mode == RANDOM_CUP
                        else f"All {len(self.tracks)} tracks in order")
-            label(summary, font, WHITE, 670, 397)
-            label("Points per race    10 / 6 / 4 / 2", small_font, YELLOW, 670, 428)
+            label(summary, font, WHITE, 996, 397)
+            label("Points per race    10 / 6 / 4 / 2", small_font, YELLOW, 996, 428)
         elif self.mode == TRIAL:
-            label("Solo time trial", font, WHITE, 670, 397)
-            label("Beat your best lap. Esc to pause.", small_font, YELLOW, 670, 428)
+            label("Solo time trial", font, WHITE, 996, 397)
+            label("Beat your best lap. Esc to pause.", small_font, YELLOW, 996, 428)
         for i, rect in self.rows.items():
             name, value = options[i]
             pygame.draw.rect(surface, (35, 46, 58), rect, border_radius=8)
@@ -710,7 +716,7 @@ class RaceMenu:
         if self.selected == "start":
             pygame.draw.rect(surface, WHITE, self.start.inflate(10, 10), 3, border_radius=12)
         label("Arrows or WASD to navigate     /     Enter or Space to select     /     Esc to go back",
-              small_font, WHITE, 450, 650)
+              small_font, WHITE, 640, 660)
 
 
 class RandomMenu(RaceMenu):
@@ -720,9 +726,9 @@ class RandomMenu(RaceMenu):
         self.values.append("Medium")
         self.navigation = [*self.fields, "generate", "start", "seed", "copy"]
         self.start.top = 530
-        self.seed_box = pygame.Rect(60, 542, 230, 52)
-        self.copy_button = pygame.Rect(300, 542, 156, 52)
-        self.generate_button = pygame.Rect(500, 448, 340, 62)
+        self.seed_box = pygame.Rect(80, 542, 400, 52)
+        self.copy_button = pygame.Rect(500, 542, 220, 52)
+        self.generate_button = pygame.Rect(792, 448, 408, 62)
         self.editing = False
         self.tracks = []
         self.generate()
@@ -859,7 +865,7 @@ class RandomMenu(RaceMenu):
                 pygame.draw.rect(surface, WHITE, rect.inflate(10, 10), 3, border_radius=12)
         value = self.draft + "|" if self.editing else self.code
         label(surface, f"SEED   {value}", small_font, WHITE, *self.seed_box.center)
-        label(surface, self.message, small_font, WHITE, 258, 614)
+        label(surface, self.message, small_font, WHITE, 400, 614)
 
 
 class Game:
@@ -1038,20 +1044,20 @@ class Game:
     def _draw_standings(self, surface):
         round_number = self.menu.values[0] + 1
         final = round_number == len(self.menu.tracks)
-        panel = pygame.Rect(102, 110, 696, 590)
+        panel = pygame.Rect(292, 110, 696, 590)
         pygame.draw.rect(surface, INK, panel, border_radius=16)
         heading = "FINAL CUP STANDINGS" if final else "CUP STANDINGS"
-        label(surface, heading, self.menu.title, WHITE, 450, 176)
+        label(surface, heading, self.menu.title, WHITE, 640, 176)
         label(surface, f"Round {round_number} / {len(self.menu.tracks)}    •    {self.track.name}",
-              font, YELLOW, 450, 228)
-        columns = [165, 295, 440, 565, 710]
+              font, YELLOW, 640, 228)
+        columns = [355, 485, 630, 755, 900]
         for x, text in zip(columns, ["RANK", "DRIVER", "FINISH", "POINTS", "TOTAL"]):
             label(surface, text, small_font, WHITE, x, 295)
         for i, name in enumerate(self.cup.standings()):
             place = self.cup.results[name][-1]
             row = [i+1, name, place+1, f"+{POINTS[place]}", self.cup.points(name)]
             y = 344 + i * 54
-            pygame.draw.rect(surface, (35, 46, 58), (125, y-23, 650, 46), border_radius=6)
+            pygame.draw.rect(surface, (35, 46, 58), (315, y-23, 650, 46), border_radius=6)
             for x, value in zip(columns, row):
                 label(surface, str(value), font, YELLOW if i == 0 else WHITE, x, y)
         pygame.draw.rect(surface, YELLOW, CONTINUE, border_radius=6)
@@ -1369,7 +1375,7 @@ def main():
         current.draw(screen)
         if current is title and audio.enabled:
             text = "M  /  SOUND OFF" if audio.muted else "M  /  SOUND ON"
-            label(screen, text, small_font, WHITE, 165, 695)
+            label(screen, text, small_font, WHITE, 210, 684)
         present()
 
 
