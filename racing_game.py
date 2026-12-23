@@ -2,6 +2,8 @@
 
 from array import array
 
+import asyncio
+import sys
 import pygame
 import math
 import random
@@ -572,7 +574,9 @@ class TitleMenu:
 
     def show_modes(self, choosing):
         self.choosing = choosing
-        self.options = (TRIAL, SINGLE, CUP, RANDOM_CUP, RANDOM) if choosing else ("New Game", "Exit")
+        self.options = (TRIAL, SINGLE, CUP, RANDOM_CUP, RANDOM) if choosing else ("New Game",)
+        if not choosing and sys.platform != "emscripten":
+            self.options += ("Exit",)
         self.selected = 0
         self.buttons = [pygame.Rect(70, (305 if choosing else 335) + i * 64, 280, 54)
                         for i in range(len(self.options))]
@@ -785,7 +789,7 @@ class RandomMenu(RaceMenu):
             elif self.apply_seed():
                 pygame.scrap.put(pygame.SCRAP_TEXT, self.code.encode() + b"\x00")
                 self.message = "Seed copied"
-        except (pygame.error, UnicodeError):
+        except (pygame.error, UnicodeError, AttributeError, NotImplementedError):
             self.message = "Clipboard unavailable. Use the digits shown."
 
     @staticmethod
@@ -1318,7 +1322,7 @@ def present():
     pygame.display.flip()
 
 
-def main():
+async def main():
     audio = RaceAudio()
     title = TitleMenu()
     setups = {mode: RaceMenu(mode) for mode in (TRIAL, SINGLE, CUP)}
@@ -1326,7 +1330,8 @@ def main():
     current = title
     repeat = MenuRepeat()
     while True:
-        clock.tick(FPS)
+        if sys.platform != "emscripten":
+            clock.tick(FPS)
         for event in pygame.event.get():
             if event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
                 event.pos = canvas_position(event.pos)
@@ -1386,8 +1391,8 @@ def main():
             text = "M  /  SOUND OFF" if audio.muted else "M  /  SOUND ON"
             label(screen, text, small_font, WHITE, 210, 684)
         present()
+        await asyncio.sleep(0)
 
 
 if __name__ == "__main__":
-    main()
-    pygame.quit()
+    asyncio.run(main())
