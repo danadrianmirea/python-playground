@@ -1311,14 +1311,34 @@ def canvas_position(pos):
             (pos[1] - rect.y) * screen.get_height() // rect.height)
 
 
-def present():
+web_backdrop = None
+web_backdrop_key = None
+scaled_frame = None
+
+
+def present(scene):
+    global web_backdrop, web_backdrop_key, scaled_frame
     rect = viewport()
     if rect.size != window.get_size():
-        window.fill(INK)
-    if rect.size == CANVAS_SIZE:
-        window.blit(screen, rect)
-    else:
-        pygame.transform.smoothscale(screen, rect.size, window.subsurface(rect))
+        if sys.platform == "emscripten":
+            # Extend the scene's colors beyond the playable area without cropping the track.
+            size = window.get_size()
+            if web_backdrop_key != (id(scene), size):
+                colors = pygame.transform.smoothscale(screen, (24, 14))
+                colors.fill((145, 145, 145), special_flags=pygame.BLEND_RGB_MULT)
+                web_backdrop = pygame.transform.smoothscale(colors, size)
+                web_backdrop_key = (id(scene), size)
+            window.blit(web_backdrop, (0, 0))
+        else:
+            window.fill(INK)
+    frame = screen
+    if rect.size != CANVAS_SIZE:
+        # A subsurface inherits the wider window's row stride. The WASM scaler
+        # needs tightly packed rows, so scale separately and let blit handle offsets.
+        if scaled_frame is None or scaled_frame.get_size() != rect.size:
+            scaled_frame = pygame.Surface(rect.size, 0, screen)
+        frame = pygame.transform.smoothscale(screen, rect.size, scaled_frame)
+    window.blit(frame, rect)
     pygame.display.flip()
 
 
@@ -1390,7 +1410,7 @@ async def main():
         if current is title and audio.enabled:
             text = "M  /  SOUND OFF" if audio.muted else "M  /  SOUND ON"
             label(screen, text, small_font, WHITE, 210, 684)
-        present()
+        present(current)
         await asyncio.sleep(0)
 
 

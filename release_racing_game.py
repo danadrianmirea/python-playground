@@ -55,6 +55,39 @@ def windows(stage):
     return [exe]
 
 
+def configure_web(page):
+    """Override pygbag 0.9.3's click gate and JavaScript canvas sizing."""
+    html = page.read_text(encoding="utf-8")
+    for old, new in (
+        ("ume_block : 1", "ume_block : 0"),
+        ("user_canvas_managed : 0", "user_canvas_managed : 1"),
+        ("gui_divider : 2", "gui_divider : 1"),
+        ("</head>", """<style>
+html, body {
+    overflow: hidden;
+    background: #141b23 !important;
+    margin: 0;
+}
+#canvas {
+    position: fixed !important;
+    inset: 0 !important;
+    margin: auto !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    outline: none;
+}
+#infobox {
+    background: #141b23;
+    color: #ffdb45;
+}
+</style></head>"""),
+    ):
+        if old not in html:
+            raise ValueError(f"Unexpected pygbag template, missing {old}")
+        html = html.replace(old, new, 1)
+    page.write_text(html, encoding="utf-8")
+
+
 def web(stage):
     app = stage / "apex-rush"
     (app / "assets").mkdir(parents=True)
@@ -68,6 +101,7 @@ def web(stage):
         "Apex Rush", app.name,
     ], cwd=stage, env=env, check=True)
     output = app / "build/web"
+    configure_web(output / "index.html")
     # The pygbag launcher uses the APK on itch.io and the tarball elsewhere.
     return [output / name for name in (
         "index.html", "favicon.png", "apex-rush.apk", "apex-rush.tar.gz"
