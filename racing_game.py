@@ -91,7 +91,8 @@ def sample_loop(curve):
 
 
 class Track:
-    def __init__(self, name, width, curve):
+    def __init__(self, name, width, curve, difficulty=None):
+        self.difficulty = difficulty
         self.name = name
         self.width = width
         self.path = sample_loop(curve)
@@ -113,18 +114,46 @@ class Track:
         return [p + n * offset for p, n in zip(self.path, self.normals)]
 
 
+def circuit(name, difficulty, width, corners):
+    return Track(name, width, rounded_loop(corners), difficulty)
+
+
+# Cup order. Each loop starts clockwise along the same grid and finish straight.
 TRACKS = [
-    Track("Park Oval", 78, oval()),
-    Track("Cedar Bend", 70, rounded_loop([
-        (180,135), (410,135), (670,135), (825,320), (720,615),
-        (470,595), (325,430), (80,465), (95,205)])),
-    Track("River Run", 62, rounded_loop([
-        (130,135), (410,135), (660,135), (845,230), (740,430),
-        (555,325), (510,610), (130,610), (65,455), (235,335), (65,245)])),
-    Track("Pine Ridge", 56, rounded_loop([
-        (115,135), (410,135), (790,135), (820,335), (660,345),
-        (840,530), (735,640), (465,600), (477,298), (287,334),
-        (310,615), (70,620), (95,375)])),
+    Track("Park Oval", 78, oval(), "Easy"),
+    circuit("Sunset Bay", "Easy", 74, [
+        (115, 135), (410, 135), (790, 135), (810, 315), (540, 610),
+        (340, 620), (95, 360)]),
+    circuit("Meadow Loop", "Easy", 70, [
+        (185, 135), (410, 135), (710, 135), (820, 240), (750, 610),
+        (345, 610), (300, 410), (80, 415), (105, 235)]),
+    circuit("Twin Lakes", "Medium", 65, [
+        (120, 135), (410, 135), (765, 135), (830, 540), (655, 625),
+        (460, 315), (245, 625), (70, 555)]),
+    circuit("Falcon Point", "Medium", 62, [
+        (125, 135), (410, 135), (795, 135), (820, 310), (475, 290),
+        (470, 450), (790, 445), (760, 639), (180, 615), (70, 400)]),
+    circuit("Mill Creek", "Medium", 60, [
+        (100, 135), (410, 135), (605, 135), (635, 320), (830, 300),
+        (795, 620), (520, 605), (415, 330), (260, 610), (80, 575),
+        (70, 453), (280, 340), (65, 245)]),
+    circuit("Harbor S", "Medium", 58, [
+        (95, 135), (410, 135), (800, 135), (815, 300), (315, 284),
+        (285, 471), (785, 450), (820, 625), (440, 615), (80, 610)]),
+    circuit("Copper Pass", "Hard", 55, [
+        (105, 135), (410, 135), (650, 135), (620, 305), (830, 285),
+        (805, 615), (640, 625), (620, 420), (460, 465), (485, 615),
+        (230, 605), (255, 430), (65, 465), (105, 300)]),
+    circuit("Switchback", "Hard", 53, [
+        (85, 135), (410, 135), (810, 135), (820, 305), (620, 280),
+        (645, 445), (820, 465), (805, 620), (460, 605), (480, 295),
+        (310, 285), (322, 620), (70, 600), (70, 465), (177, 440),
+        (172, 290), (70, 310)]),
+    circuit("Summit GP", "Hard", 50, [
+        (90, 135), (410, 135), (815, 135), (805, 370), (820, 620),
+        (540, 595), (505, 455), (675, 460), (665, 280), (365, 315),
+        (395, 605), (90, 625), (75, 455), (240, 460), (240, 285),
+        (90, 310)]),
 ]
 
 
@@ -574,7 +603,7 @@ class RaceMenu:
         track, laps, opponents = self.values[:3]
         surface.blit(self.tracks[track].prepare().preview, (60, 220))
         if self.mode != RANDOM:
-            difficulty = ("Easy", "Intermediate", "Advanced", "Expert")[track]
+            difficulty = self.tracks[track].difficulty
             label(f"Track {track + 1} of {len(self.tracks)}   /   {difficulty}",
                   small_font, YELLOW, 258, 552)
         options = [("TRACK", self.tracks[track].name), ("LAPS", "Infinite" if laps is None else str(laps)),
@@ -582,7 +611,7 @@ class RaceMenu:
         if self.mode == RANDOM:
             options.append(("COMPLEXITY", self.values[3]))
         if self.mode == CUP:
-            label("All four tracks in order", font, WHITE, 670, 397)
+            label(f"All {len(self.tracks)} tracks in order", font, WHITE, 670, 397)
             label("Points per race    10 / 6 / 4 / 2", small_font, YELLOW, 670, 428)
         elif self.mode == TRIAL:
             label("Solo time trial", font, WHITE, 670, 397)
