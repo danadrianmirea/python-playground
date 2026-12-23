@@ -16,7 +16,9 @@ WORLD_WIDTH = 900
 WORLD_HEIGHT = 700
 WORLD_SIZE = (WORLD_WIDTH, WORLD_HEIGHT)
 HUD_HEIGHT = 64
-screen = pygame.display.set_mode((WORLD_WIDTH, WORLD_HEIGHT + HUD_HEIGHT))
+CANVAS_SIZE = (WORLD_WIDTH, WORLD_HEIGHT + HUD_HEIGHT)
+window = pygame.display.set_mode(CANVAS_SIZE, pygame.RESIZABLE)
+screen = pygame.Surface(CANVAS_SIZE).convert()
 pygame.display.set_caption("Apex Rush")
 
 # Game constants
@@ -1277,6 +1279,31 @@ class MenuRepeat:
             return self.held
 
 
+def viewport():
+    """Fit the fixed game canvas inside the current window without stretching."""
+    rect = screen.get_rect().fit(window.get_rect())
+    rect.width = max(1, rect.width)
+    rect.height = max(1, rect.height)
+    return rect
+
+
+def canvas_position(pos):
+    rect = viewport()
+    return ((pos[0] - rect.x) * screen.get_width() // rect.width,
+            (pos[1] - rect.y) * screen.get_height() // rect.height)
+
+
+def present():
+    rect = viewport()
+    if rect.size != window.get_size():
+        window.fill(INK)
+    if rect.size == CANVAS_SIZE:
+        window.blit(screen, rect)
+    else:
+        pygame.transform.smoothscale(screen, rect.size, window.subsurface(rect))
+    pygame.display.flip()
+
+
 def main():
     audio = RaceAudio()
     title = TitleMenu()
@@ -1287,6 +1314,8 @@ def main():
     while True:
         clock.tick(FPS)
         for event in pygame.event.get():
+            if event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
+                event.pos = canvas_position(event.pos)
             repeat.observe(event, current)
             if event.type == pygame.QUIT:
                 return
@@ -1342,7 +1371,7 @@ def main():
         if current is title and audio.enabled:
             text = "M  /  SOUND OFF" if audio.muted else "M  /  SOUND ON"
             label(screen, text, small_font, WHITE, 165, 695)
-        pygame.display.flip()
+        present()
 
 
 if __name__ == "__main__":
