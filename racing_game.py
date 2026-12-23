@@ -774,11 +774,15 @@ class RaceMenu:
             else:
                 if not pygame.scrap.get_init():
                     pygame.scrap.init()
+                # Pygame 2.6 on X11 rejects plain SCRAP_TEXT on writes.
+                utf8 = "text/plain;charset=utf-8"
                 if paste:
-                    data = pygame.scrap.get(pygame.SCRAP_TEXT) or pygame.scrap.get("UTF8_STRING") or b""
+                    data = (pygame.scrap.get(utf8) or pygame.scrap.get("UTF8_STRING")
+                            or pygame.scrap.get(pygame.SCRAP_TEXT) or b"")
                     self.clipboard_load(data.decode().strip("\x00"))
                 else:
-                    pygame.scrap.put(pygame.SCRAP_TEXT, code.encode() + b"\x00")
+                    mime = utf8 if pygame.display.get_driver() == "x11" else pygame.SCRAP_TEXT
+                    pygame.scrap.put(mime, code.encode() + b"\x00")
             if not paste:
                 self.seed_status = self.copy_message
         except (pygame.error, UnicodeError, AttributeError, NotImplementedError):

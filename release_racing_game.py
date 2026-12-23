@@ -97,33 +97,50 @@ html, body {
 </form></dialog>
 <script>
 // Embedded games may lack clipboard permission. Let the player use native text selection.
+// Register before SDL so it cannot consume the dialog's native editing shortcuts.
+const seedDialog = document.getElementById("cupSeedDialog");
+for (const type of ["keydown", "keypress", "keyup", "copy", "cut", "paste"]) {
+    window.addEventListener(type, event => {
+        if (seedDialog.open) event.stopImmediatePropagation();
+    }, true);
+}
 window.apexClipboard = async (action, code, kind) => {
     window.apexClipboardResult = "";
     const paste = action === "paste";
-    try {
-        if (paste) {
-            const text = await navigator.clipboard.readText();
-            window.apexClipboardResult = "paste:" + text.slice(0, 160);
-        } else {
-            await navigator.clipboard.writeText(code);
-            window.apexClipboardResult = "copied";
+    const policy = document.permissionsPolicy || document.featurePolicy;
+    const allowed = !policy || policy.allowsFeature(paste ? "clipboard-read" : "clipboard-write");
+    if (allowed && navigator.clipboard) {
+        try {
+            if (paste) {
+                const text = await navigator.clipboard.readText();
+                window.apexClipboardResult = "paste:" + text.slice(0, 160);
+            } else {
+                await navigator.clipboard.writeText(code);
+                window.apexClipboardResult = "copied";
+            }
+            return;
+        } catch {
+            // A browser can still require a fresh user gesture or deny permission.
         }
-    } catch {
-        const dialog = document.getElementById("cupSeedDialog");
-        const input = dialog.querySelector("input");
-        dialog.querySelector("label").textContent = paste ? "Paste a " + kind + " seed" : "Copy the selected " + kind + " seed";
-        dialog.querySelector("button").textContent = paste ? "Load " + kind : "Done";
-        dialog.returnValue = "";
-        input.readOnly = !paste;
-        input.value = paste ? "" : code;
-        dialog.onclose = () => {
-            window.apexClipboardResult = paste && dialog.returnValue === "ok"
-                ? "paste:" + input.value : "cancel";
-            document.getElementById("canvas").focus();
-        };
-        dialog.showModal();
-        input.select();
     }
+    const dialog = seedDialog;
+    const input = dialog.querySelector("input");
+    const mod = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
+    dialog.querySelector("label").textContent = paste
+        ? "Paste a " + kind + " seed (" + mod + "V)"
+        : "Copy the selected " + kind + " seed (" + mod + "C)";
+    dialog.querySelector("button").textContent = paste ? "Load " + kind : "Done";
+    dialog.returnValue = "";
+    input.readOnly = !paste;
+    input.value = paste ? "" : code;
+    dialog.onclose = () => {
+        window.apexClipboardResult = paste && dialog.returnValue === "ok"
+            ? "paste:" + input.value : "cancel";
+        document.getElementById("canvas").focus();
+    };
+    dialog.showModal();
+    input.focus();
+    input.select();
 };
 </script></body>"""),
     ):
