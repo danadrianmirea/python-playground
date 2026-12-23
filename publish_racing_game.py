@@ -1,6 +1,6 @@
 """Publish Apex Rush to itch.io with Butler.
 
-Run python3 publish_racing_game.py to build and publish both releases.
+Run python3 publish_racing_game.py to build and publish Windows, web and Linux releases.
 On first use, enter the project URL and authorize Butler in your browser.
 After the first push, set the project type to HTML and enable browser play
 on the html5 upload. Review any older manual uploads separately.
@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 from zipfile import ZipFile
 
 import release_racing_game as release
@@ -18,6 +19,7 @@ import release_racing_game as release
 PROJECT_FILE = release.TOOLS / "itch-project"
 CHANNELS = {
     "windows": ("Windows", {"ApexRush.exe"}),
+    "linux": ("Linux", {"ApexRush"}),
     "html5": ("Web", {"index.html", "apex-rush.apk", "apex-rush.tar.gz"}),
 }
 
@@ -33,7 +35,7 @@ def project_name(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--project", help="Override the saved itch.io URL for this run")
-    parser.add_argument("--version", help="Optional release label for both channels")
+    parser.add_argument("--version", help="Optional release label for all channels")
     parser.add_argument("--existing", action="store_true", help="Publish the current ZIPs without rebuilding")
     parser.add_argument("--dry-run", action="store_true", help="Inspect existing ZIPs without login, build or upload")
     parser.add_argument("--login", action="store_true", help="Authorize Butler and exit")
@@ -61,13 +63,18 @@ def main():
         if not args.existing:
             release.main()
 
-    # Check both archives before changing either channel.
+    # Check every archive before changing any channel.
     commands = []
     for channel, (platform, required) in CHANNELS.items():
         archive = release.DIST / f"ApexRush-{platform}.zip"
+        if channel == "linux" and sys.platform != "linux" and not args.existing and not args.dry_run:
+            print("Skipping Linux on this host. Use --existing with a Linux-built archive.")
+            continue
         with ZipFile(archive) as package:
             if not required.issubset(package.namelist()) or package.testzip():
                 raise SystemExit(f"Incomplete or corrupt release: {archive}")
+            if channel == "linux" and not (package.getinfo("ApexRush").external_attr >> 16) & 0o111:
+                raise SystemExit(f"Linux executable is missing execute permissions: {archive}")
         command = [butler, "push", str(archive), f"{project}:{channel}"]
         if args.version:
             command.append(f"--userversion={args.version}")
@@ -79,7 +86,7 @@ def main():
         print(command[3], flush=True)
         subprocess.run(command, check=True)
     if not args.dry_run:
-        print("Both uploads submitted. On first publish, enable browser play on the html5 upload.")
+        print("All uploads submitted. On first publish, enable browser play on the html5 upload.")
 
 
 if __name__ == "__main__":

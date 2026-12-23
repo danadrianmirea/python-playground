@@ -1,11 +1,12 @@
-"""Build both itch.io releases with Python 3.12 from the repository root.
+"""Build itch.io releases (Linux, Windows and Web on Linux hosts) with Python 3.12 from the repository root.
 
+Windows hosts build Windows and Web only.
 Windows: python -m pip install pygame-ce==2.5.8 pyinstaller==6.16.0 pygbag==0.9.3
          python release_racing_game.py
 
 Linux: python3 release_racing_game.py uses the per-user Apex Rush tools if installed.
        Otherwise install Wine and Windows Python 3.12 x64 in its prefix.
-       python3 -m pip install pygbag==0.9.3
+       python3 -m pip install pygbag==0.9.3 pygame-ce==2.5.8 pyinstaller==6.16.0
        wine python.exe -m pip install pygame-ce==2.5.8 pyinstaller==6.16.0
        python3 release_racing_game.py
 Set WINE_PYTHON to the Windows python.exe path if it isn't on Wine's PATH.
@@ -42,16 +43,31 @@ def windows(stage):
         # Host Python packages can shadow the Windows pygame DLLs under Wine.
         env.pop("PYTHONPATH", None)
         env.pop("PYTHONHOME", None)
+    return desktop(stage, python, env, "Windows", "ApexRush.exe", b"MZ")
+
+
+def linux(stage):
+    env = os.environ.copy()
+    local = TOOLS / "linux"
+    if (local / "PyInstaller").is_dir():
+        env["PYTHONPATH"] = str(local)
+        env["PYTHONNOUSERSITE"] = "1"
+    return desktop(stage, [sys.executable], env, "Linux", "ApexRush", b"\x7fELF")
+
+
+def desktop(stage, python, env, target, filename, magic):
     subprocess.run([*python, "-c", "import pygame.base, pygame.font, pygame.mixer"],
                    cwd=stage, env=env, check=True, stdin=subprocess.DEVNULL)
     subprocess.run([
         *python, "-m", "PyInstaller", "--onefile", "--windowed", "--name", "ApexRush",
-        "--add-data", "assets/apex.png:assets", "racing_game.py",
+        "--workpath", f"build/{target}", "--add-data", "assets/apex.png:assets", "racing_game.py",
     ], cwd=stage, env=env, check=True, stdin=subprocess.DEVNULL)
-    exe = stage / "dist/ApexRush.exe"
+    exe = stage / "dist" / filename
     with exe.open("rb") as stream:
-        if stream.read(2) != b"MZ":
-            raise ValueError("Invalid Windows executable")
+        if stream.read(len(magic)) != magic:
+            raise ValueError(f"Invalid {target} executable")
+    if target == "Linux":
+        exe.chmod(0o755)
     return [exe]
 
 
@@ -216,7 +232,10 @@ def main():
         (stage / "assets").mkdir()
         for source in (Path("racing_game.py"), ART):
             shutil.copyfile(ROOT / source, stage / source)
-        for target, build in (("Windows", windows), ("Web", web)):
+        builds = {"Windows": windows, "Web": web}
+        if sys.platform == "linux":
+            builds["Linux"] = linux
+        for target, build in builds.items():
             files = build(stage)
             archive = stage / f"ApexRush-{target}.zip"
             with ZipFile(archive, "w", ZIP_DEFLATED) as package:
