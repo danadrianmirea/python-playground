@@ -906,10 +906,12 @@ class Game:
             car.total_laps = laps
             car.turn_speed = 0.04 + (78 - self.track.width) * 0.0025
 
+    PAUSE_OPTIONS = ("RESUME", "RESTART RACE", "EXIT TO MAIN MENU")
+
     def _pause_buttons(self):
         x, y = screen.get_rect().center
-        return (pygame.Rect(x - 150, y - 25, 300, 50),
-                pygame.Rect(x - 150, y + 39, 300, 50))
+        return tuple(pygame.Rect(x - 150, y - 57 + 64 * i, 300, 50)
+                     for i in range(len(self.PAUSE_OPTIONS)))
 
     def _resume(self):
         duration = pygame.time.get_ticks() - self.paused_at
@@ -918,20 +920,27 @@ class Game:
                 car.started_at += duration
         self.paused_at = None
 
+    def _select_pause_option(self, index):
+        if index == 0:
+            self._resume()
+        elif index == 1:
+            self.__init__(self.menu, self.cup)
+        else:
+            return True
+        return False
+
     def _handle_pause(self, event):
         if event.type == pygame.KEYDOWN:
-            if direction_key(event) in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT):
-                self.pause_choice = 1 - self.pause_choice
+            key = direction_key(event)
+            if key in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT):
+                step = -1 if key in (pygame.K_UP, pygame.K_LEFT) else 1
+                self.pause_choice = (self.pause_choice + step) % len(self.PAUSE_OPTIONS)
             elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
-                if self.pause_choice == 1:
-                    return True
-                self._resume()
+                return self._select_pause_option(self.pause_choice)
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            resume, exit_button = self._pause_buttons()
-            if exit_button.collidepoint(event.pos):
-                return True
-            if resume.collidepoint(event.pos):
-                self._resume()
+            for i, rect in enumerate(self._pause_buttons()):
+                if rect.collidepoint(event.pos):
+                    return self._select_pause_option(i)
         return False
 
     def handle_event(self, event):
@@ -1069,14 +1078,14 @@ class Game:
         shade.fill((0, 0, 0, 145))
         surface.blit(shade, (0, 0))
         x, y = surface.get_rect().center
-        pygame.draw.rect(surface, INK, (x - 180, y - 124, 360, 248), border_radius=14)
+        pygame.draw.rect(surface, INK, (x - 180, y - 156, 360, 312), border_radius=14)
         title = font.render("RACE PAUSED", True, WHITE)
-        surface.blit(title, title.get_rect(center=(x, y - 74)))
+        surface.blit(title, title.get_rect(center=(x, y - 106)))
         for i, rect in enumerate(self._pause_buttons()):
             selected = i == self.pause_choice
             pygame.draw.rect(surface, YELLOW if selected else (35, 46, 58),
                              rect, border_radius=8)
-            label = "RESUME" if i == 0 else "EXIT TO MAIN MENU"
+            label = self.PAUSE_OPTIONS[i]
             text = small_font.render(label, True, INK if selected else WHITE)
             surface.blit(text, text.get_rect(center=rect.center))
 
