@@ -9,7 +9,8 @@ the end of the song. The soundtrack and splash art live in assets/.
 Controls:
     1 2 3 4        Hit lanes 1-4, holding long notes through the tail
     Space / Enter  Select in menus
-    R / Enter      Replay from results
+    R              Replay from results
+    A / D, Enter   Choose and confirm a results action
     Space          Next level from results
     Arrows / WASD  Navigate menu
     Esc            Pause / resume during play, back in menus and results, quit on title
@@ -109,6 +110,11 @@ class Note:
         self.state = "pending"
 
 
+def format_time(seconds):
+    minutes, seconds = divmod(seconds, 60)
+    return f"{minutes}:{seconds:02d}"
+
+
 def lane_center(lane):
     return LANES_X + lane * LANE_W + LANE_W // 2
 
@@ -176,6 +182,38 @@ class ButtonMenu:
             pygame.draw.rect(screen, cyan if active else WHITE, button, 2, border_radius=5)
             label = self.font.render(self.options[i], True, ink if active else WHITE)
             screen.blit(label, label.get_rect(center=button.center))
+
+
+class ResultsMenu(ButtonMenu):
+    def __init__(self):
+        super().__init__(("REPLAY", "NEXT LEVEL", "SELECT LEVEL"), "SELECT LEVEL", 0, 0, 320)
+        self.buttons = [pygame.Rect(142 + i * 338, 507, 320, 86) for i in range(3)]
+        self.title = pygame.font.Font(None, 76)
+        self.title.set_italic(True)
+        self.caption = pygame.font.Font(None, 28)
+
+    def handle_event(self, event):
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_r:
+                return "REPLAY"
+            if event.key == pygame.K_SPACE:
+                return "NEXT LEVEL"
+        return super().handle_event(event)
+
+    def draw(self, screen):
+        for i, (rect, action, shortcut) in enumerate(zip(
+                self.buttons, self.options, ("R", "SPACE", "ESC"))):
+            active = i == self.selected
+            color = BG_TOP if active else WHITE
+            pygame.draw.rect(screen, CYAN if active else (35, 29, 62), rect, border_radius=9)
+            key = self.caption.render(shortcut, True, color)
+            text = self.font.render(action, True, color)
+            width = key.get_width() + 26
+            left = rect.centerx - (width + 16 + text.get_width()) // 2
+            cap = pygame.Rect(left, rect.centery - 18, width, 36)
+            pygame.draw.rect(screen, color, cap, 2, border_radius=6)
+            screen.blit(key, key.get_rect(center=cap.center))
+            screen.blit(text, text.get_rect(midleft=(cap.right + 16, rect.centery)))
 
 
 class TitleMenu(ButtonMenu):
@@ -354,8 +392,8 @@ class LevelMenu:
             else:
                 label("PLAY" if rect is self.play else "BACK", self.value, BG_TOP if rect is self.play else WHITE, x, y)
         label(f"{len(self.notes)} NOTES   /   {self.holds} HOLDS", self.small, WHITE, self.play.centerx, 428)
-        minutes, seconds = divmod(round(self.song.duration * self.plays), 60)
-        label(f"TOTAL TIME   {minutes}:{seconds:02d}", self.small, CYAN, self.play.centerx, 453)
+        duration = format_time(round(self.song.duration * self.plays))
+        label(f"TOTAL TIME   {duration}", self.small, CYAN, self.play.centerx, 453)
         label("W / S   Select      A / D   Change      Enter   Play      Esc   Back",
               self.small, GRAY, WINDOW_W // 2, 632)
         if len(SONGS) > 10:
@@ -379,7 +417,7 @@ class Game:
         self.font_hud = pygame.font.SysFont("consolas", 28, bold=True)
         self.font_mid = pygame.font.SysFont("consolas", 28)
         self.font_big = pygame.font.SysFont("consolas", 56, bold=True)
-        self.font_rank = pygame.font.SysFont("consolas", 92, bold=True)
+        self.results_menu = ResultsMenu()
 
         self.music = None
         self.hit_sfx = None
@@ -396,7 +434,7 @@ class Game:
         self.difficulty = 0
         self.level_menu = LevelMenu()
         self.menus = {TITLE: self.menu, LEVEL_SELECT: self.level_menu}
-        self.pause_menu = ButtonMenu(("RESUME", "EXIT TO LEVEL SELECT"), "RESUME",
+        self.pause_menu = ButtonMenu(("RESUME", "NEXT LEVEL", "EXIT TO LEVEL SELECT"), "RESUME",
                                      WINDOW_W // 2 - 190, 330, 380)
         self.notes = []
         self.song_start = pygame.time.get_ticks()
@@ -441,6 +479,11 @@ class Game:
         return surface
 
     # -- lifecycle ----------------------------------------------------------
+    def start_next_level(self):
+        self.level_menu.song_index = (SONGS.index(self.song) + 1) % len(SONGS)
+        self.song = self.level_menu.song
+        self.start_game()
+
     def start_game(self):
         self.plays = self.level_menu.plays
         self.level_duration = self.song.duration * self.plays
@@ -500,6 +543,7 @@ class Game:
             self.music_channel.unpause()
 
     def finish_song(self):
+        self.results_menu.selected = 1
         self.state = RESULTS
         if self.music_channel is not None:
             self.music_channel.stop()
@@ -522,12 +566,6 @@ class Game:
         if acc >= 70.0:
             return "C"
         return "D"
-
-    @staticmethod
-    def rank_color(rank):
-        return {"S": (255, 220, 90), "A": (125, 255, 150),
-                "B": (90, 220, 255), "C": (180, 180, 200),
-                "D": (255, 100, 110)}[rank]
 
     # -- input --------------------------------------------------------------
     def press_lane(self, lane):
@@ -667,6 +705,10 @@ class Game:
             self.menus[self.state].draw(self.screen)
             self.present()
             return
+        if self.state == RESULTS:
+            self.draw_results()
+            self.present()
+            return
         self.screen.blit(self.background, (0, 0))
         self.draw_lanes()
         self.draw_receptors()
@@ -676,9 +718,7 @@ class Game:
         if self.state in (PLAYING, PAUSED):
             self.draw_combo()
         self.draw_hud()
-        if self.state == RESULTS:
-            self.draw_results()
-        elif self.state == PAUSED:
+        if self.state == PAUSED:
             self.draw_paused()
         if self.miss_flash > 0:
             overlay = pygame.Surface((WINDOW_W, WINDOW_H), pygame.SRCALPHA)
@@ -788,7 +828,11 @@ class Game:
         self.screen.blit(counts, (WINDOW_W // 2 - counts.get_width() // 2, 20))
 
         acc = self.font_hud.render(f"{self.accuracy():.2f}%", True, WHITE)
-        self.screen.blit(acc, (WINDOW_W - acc.get_width() - 20, 14))
+        self.screen.blit(acc, acc.get_rect(topright=(WINDOW_W - 20, 5)))
+        total = round(self.level_duration)
+        elapsed = total if self.song_time >= self.level_duration else int(self.song_time)
+        timer = self.font_small.render(f"{format_time(elapsed)} / {format_time(total)}", True, CYAN)
+        self.screen.blit(timer, timer.get_rect(midright=(WINDOW_W - 20, 46)))
 
         play = min(self.plays, int(self.song_time / self.song.duration) + 1)
         self.center_text(f"{self.song.title}   /   {DIFFICULTIES[self.difficulty]}   /   {play} of {self.plays}",
@@ -798,28 +842,32 @@ class Game:
         pygame.draw.rect(self.screen, (90, 220, 255), (0, 60, int(WINDOW_W * progress), 4))
 
     def draw_results(self):
-        overlay = pygame.Surface((WINDOW_W, WINDOW_H), pygame.SRCALPHA)
-        overlay.fill((5, 4, 14, 185))
-        self.screen.blit(overlay, (0, 0))
+        menu = self.results_menu
+        self.screen.blit(self.background, (0, 0))
+        cx = WINDOW_W // 2
+        muted = (183, 180, 207)
+        heading = f"RESULTS    /    {DIFFICULTIES[self.difficulty]}"
+        if self.misses == 0 and self.perfects + self.goods:
+            heading += "    /    FULL COMBO"
+        self.center_text(heading, menu.caption, CYAN, cx, 70)
+        self.center_text(self.song.title, menu.title, WHITE, cx, 136)
 
-        rank = self.rank()
-        self.center_text("RESULTS", self.font_big, WHITE, WINDOW_W // 2, 120)
-        self.center_text(rank, self.font_rank, self.rank_color(rank), WINDOW_W // 2, 225)
-        self.center_text(f"ACCURACY {self.accuracy():.2f}%", self.font_mid, WHITE,
-                         WINDOW_W // 2, 320)
-        self.center_text(f"SCORE {self.score}", self.font_mid, WHITE, WINDOW_W // 2, 360)
-        self.center_text(f"MAX COMBO {self.max_combo}", self.font_mid, (255, 215, 120),
-                         WINDOW_W // 2, 400)
-        self.center_text(
-            f"PERFECT {self.perfects}    GOOD {self.goods}    MISS {self.misses}",
-            self.font, GRAY, WINDOW_W // 2, 445)
+        panel = pygame.Rect(142, 212, 996, 228)
+        pygame.draw.rect(self.screen, (26, 22, 49), panel, border_radius=14)
+        stats = (("RANK", self.rank()), ("ACCURACY", f"{self.accuracy():.2f}%"),
+                 ("SCORE", f"{self.score:,}"), ("MAX COMBO", f"{self.max_combo:,}"))
+        for i, (label, value) in enumerate(stats):
+            x = panel.left + (2 * i + 1) * panel.width // 8
+            self.center_text(label, menu.caption, muted, x, 256)
+            self.center_text(value, menu.title if i == 0 else menu.font,
+                             CYAN if i == 0 else WHITE, x, 312)
+        pygame.draw.line(self.screen, (60, 53, 86), (182, 361), (1098, 361))
+        for x, label, count in ((308, "PERFECT", self.perfects), (640, "GOOD", self.goods),
+                                (972, "MISS", self.misses)):
+            self.center_text(f"{label}    {count}", menu.caption, WHITE, x, 401)
 
-        if self.misses == 0 and self.perfects + self.goods > 0:
-            self.center_text("FULL COMBO!", self.font_mid, (125, 255, 150),
-                             WINDOW_W // 2, 485)
-
-        self.center_text("R   Replay      SPACE   Next level      ESC   Select level", self.font, WHITE,
-                         WINDOW_W // 2, 555)
+        menu.draw(self.screen)
+        self.center_text("A / D    Choose        ENTER    Confirm", menu.caption, muted, cx, 646)
 
     def draw_paused(self):
         overlay = pygame.Surface((WINDOW_W, WINDOW_H), pygame.SRCALPHA)
@@ -876,25 +924,25 @@ class Game:
                     action = self.pause_menu.handle_event(event)
                     if action == "RESUME":
                         self.unpause()
+                    elif action == "NEXT LEVEL":
+                        self.start_next_level()
                     elif action == "EXIT TO LEVEL SELECT":
                         if self.music_channel is not None:
                             self.music_channel.stop()
                             self.music_channel = None
                         self.select_level()
+                elif self.state == RESULTS:
+                    action = self.results_menu.handle_event(event)
+                    if action == "SELECT LEVEL":
+                        self.select_level()
+                    elif action == "NEXT LEVEL":
+                        self.start_next_level()
+                    elif action == "REPLAY":
+                        self.start_game()
                 elif event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_ESCAPE:
-                        if self.state == PLAYING:
-                            self.pause()
-                        else:
-                            self.select_level()
-                    elif self.state == RESULTS:
-                        if event.key == pygame.K_SPACE:
-                            self.level_menu.song_index = (SONGS.index(self.song) + 1) % len(SONGS)
-                            self.song = self.level_menu.song
-                            self.start_game()
-                        elif event.key in (pygame.K_r, pygame.K_RETURN, pygame.K_KP_ENTER):
-                            self.start_game()
-                    elif event.key in LANE_KEYS and self.state == PLAYING:
+                        self.pause()
+                    elif event.key in LANE_KEYS:
                         self.press_lane(LANE_KEYS[event.key])
                 elif event.type == pygame.KEYUP and event.key in LANE_KEYS:
                     self.release_lane(LANE_KEYS[event.key])
