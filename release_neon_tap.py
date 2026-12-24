@@ -119,7 +119,12 @@ asyncio.run(main())
             payload.extractall(path=appdir.as_posix(), filter="tar")
 
 ''' + html[end:]
+    # Start drawing immediately, even when the browser suspends audio.
+    gate = html.index("    if not platform.window.MM.UME:")
+    resume = html.index("    # start async top level machinery", gate)
+    html = html[:gate] + html[resume:]
     for old, new in (
+        ("ume_block : 1", "ume_block : 0"),
         ("Loading Neon Tap from neon-tap.apk", "Loading Neon Tap from neon-tap.data"),
         ("user_canvas_managed : 0", "user_canvas_managed : 1"),
         ("gui_divider : 2", "gui_divider : 1"),

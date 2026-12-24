@@ -421,7 +421,7 @@ class Game:
         self.level_menu = LevelMenu()
         self.menus = {TITLE: self.menu, LEVEL_SELECT: self.level_menu}
         self.pause_menu = ButtonMenu(
-            ("RESUME", "NEXT LEVEL", "EXIT TO LEVEL SELECT") + (() if WEB else ("EXIT GAME",)),
+            ("RESUME", "RESTART LEVEL", "NEXT LEVEL", "EXIT TO LEVEL SELECT") + (() if WEB else ("EXIT GAME",)),
             "RESUME", WINDOW_W // 2 - 190, 290, 380)
         self.exit_menu = ButtonMenu(("YES", "NO"), "NO",
                                     WINDOW_W // 2 - 190, 340, 380)
@@ -927,6 +927,8 @@ class Game:
                         self.exit_menu.selected = 0
                     elif action == "RESUME":
                         self.unpause()
+                    elif action == "RESTART LEVEL":
+                        self.start_game()
                     elif action == "NEXT LEVEL":
                         self.start_next_level()
                     elif action == "EXIT TO LEVEL SELECT":
