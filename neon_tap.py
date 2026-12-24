@@ -333,7 +333,8 @@ class Game:
     def __init__(self):
         pygame.mixer.pre_init(44100, -16, 2, 512)
         pygame.init()
-        self.screen = pygame.display.set_mode((WINDOW_W, WINDOW_H))
+        self.window = pygame.display.set_mode((WINDOW_W, WINDOW_H), pygame.RESIZABLE)
+        self.screen = pygame.Surface((WINDOW_W, WINDOW_H)).convert()
         pygame.display.set_caption("Neon Tap")
         self.clock = pygame.time.Clock()
         pygame.key.set_repeat(0)
@@ -362,7 +363,7 @@ class Game:
         self.difficulty = 0
         self.level_menu = LevelMenu()
         self.menus = {TITLE: self.menu, LEVEL_SELECT: self.level_menu}
-        self.pause_menu = ButtonMenu(("RESUME", "EXIT TO MAIN MENU"), "RESUME",
+        self.pause_menu = ButtonMenu(("RESUME", "EXIT TO LEVEL SELECT"), "RESUME",
                                      WINDOW_W // 2 - 190, 330, 380)
         self.notes = []
         self.song_start = pygame.time.get_ticks()
@@ -611,10 +612,25 @@ class Game:
         self.level_menu.focus = 0
         self.level_menu.refresh()
 
+    def viewport(self):
+        return self.screen.get_rect().fit(self.window.get_rect())
+
+    def present(self):
+        view = self.viewport()
+        if not view.width or not view.height:
+            return
+        if view.size != self.window.get_size():
+            self.window.fill((0, 0, 0))
+        if view.size == self.screen.get_size():
+            self.window.blit(self.screen, view)
+        else:
+            pygame.transform.smoothscale(self.screen, view.size, self.window.subsurface(view))
+        pygame.display.flip()
+
     def draw(self):
         if self.state in self.menus:
             self.menus[self.state].draw(self.screen)
-            pygame.display.flip()
+            self.present()
             return
         self.screen.blit(self.background, (0, 0))
         self.draw_lanes()
@@ -633,7 +649,7 @@ class Game:
             overlay = pygame.Surface((WINDOW_W, WINDOW_H), pygame.SRCALPHA)
             overlay.fill((255, 40, 70, int(70 * self.miss_flash)))
             self.screen.blit(overlay, (0, 0))
-        pygame.display.flip()
+        self.present()
 
     def draw_lanes(self):
         for lane in range(LANE_COUNT):
@@ -792,6 +808,13 @@ class Game:
         while running:
             dt = min(self.clock.tick(FPS) / 1000.0, 0.05)
             for event in pygame.event.get():
+                if event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
+                    view = self.viewport()
+                    if not view.collidepoint(event.pos):
+                        continue
+                    x, y = event.pos
+                    event.pos = ((x - view.x) * WINDOW_W // view.width,
+                                 (y - view.y) * WINDOW_H // view.height)
                 if event.type == pygame.QUIT:
                     running = False
                 elif self.state in self.menus:
@@ -817,11 +840,11 @@ class Game:
                     action = self.pause_menu.handle_event(event)
                     if action == "RESUME":
                         self.unpause()
-                    elif action == "EXIT TO MAIN MENU":
+                    elif action == "EXIT TO LEVEL SELECT":
                         if self.music_channel is not None:
                             self.music_channel.stop()
                             self.music_channel = None
-                        self.show_title()
+                        self.select_level()
                 elif event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_ESCAPE:
                         if self.state == PLAYING:
