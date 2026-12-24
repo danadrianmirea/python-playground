@@ -10,9 +10,10 @@ Controls:
     1 2 3 4        Hit lanes 1-4, holding long notes through the tail
     Space / Enter  Select / retry
     Arrows / WASD  Navigate menu
-    Esc            Pause / resume during play, quit on title or results
+    Esc            Pause / resume during play, back in menus and results, quit on title
 """
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import pygame
@@ -44,6 +45,7 @@ TITLE = 0
 PLAYING = 1
 RESULTS = 2
 PAUSED = 3
+LEVEL_SELECT = 4
 
 # ---------------------------------------------------------------------------
 # Colors
@@ -81,12 +83,51 @@ CHART = (
 HOLD_BEATS = {12, 20, 36, 68, 92, 100, 108, 116, 124, 132, 152}
 
 
+@dataclass(frozen=True)
+class Song:
+    title: str
+    filename: str
+    offset: float
+    chart: tuple
+    holds: frozenset
+
+
+SONGS = (
+    Song("NEON TAP", "neon_tap.ogg", BEAT_OFFSET, CHART, frozenset(HOLD_BEATS)),
+    Song("MIDNIGHT CIRCUIT", "midnight_circuit.ogg", -0.045, (
+        "........ ........ 1.2.3.4. 3.2..1..",
+        "2.3..43. 2.....1. 4.3..23. 4.2.1.2.",
+        "1.3.2.4. 3.2..12. 3.1...2. 4.3.2.1.",
+        "2.4.3.1. 2..34.2. 1.3...4. 3.21..2.",
+        "4.2.3.1. 2.43..2. 4.2...3. 1.23..4.",
+        "3.1.2.4. 3.2..12. 1.4...3. 2.34..2.",
+        "1.2..34. 2.4.3.1. 4.2...1. 3.21..3.",
+        "4.3..21. 3.1.2.4. 2.4...3. 1.23..4.",
+        "3.1...2. 4.2.1.3. 2.4...1. 3.2..43.",
+        "1.3...4. 2.1.3.4. 3.1...2. 4.2.1...",
+    ), frozenset({20, 40, 56, 72, 88, 104, 120, 128, 136, 144, 152})),
+    Song("SOLAR OVERDRIVE", "solar_overdrive.ogg", 0.035, (
+        "........ ........ 4.3.2.1. 2.....3.",
+        "1.4.2.3. 4.3.2.1. 2.4...3. 1..23.4.",
+        "4.1.3.2. 1.3...4. 2.3.1.4. 3.21..2.",
+        "1.4..32. 4.1...2. 3.2.4.1. 2.34..3.",
+        "2.3.1.4. 3.1...2. 4.1..23. 2.43..1.",
+        "4.1.3.2. 1.4...3. 2..14.3. 4.32..1.",
+        "3.2.4.1. 2.4...3. 1.4.2.3. 4..32.1.",
+        "1.4.3.2. 4.1...2. 3.12..4. 1.43..2.",
+        "2.31..4. 3.1...2. 4..12.3. 1.42..3.",
+        "3.2.4.1. 4.2...1. 2.34..1. 3.1.4...",
+    ), frozenset({12, 24, 36, 52, 68, 84, 100, 116, 132, 148})),
+)
+DIFFICULTIES = ("EASY", "MEDIUM", "HARD")
+
+
 class Note:
     __slots__ = ("beat", "time", "lane", "state", "end_time", "start_delta")
 
-    def __init__(self, beat, lane):
+    def __init__(self, beat, lane, offset=BEAT_OFFSET):
         self.beat = beat
-        self.time = BEAT_OFFSET + beat * BEAT
+        self.time = offset + beat * BEAT
         self.end_time = self.time
         self.start_delta = 0.0
         self.lane = lane
@@ -97,17 +138,57 @@ def lane_center(lane):
     return LANES_X + lane * LANE_W + LANE_W // 2
 
 
-def build_chart():
-    slots = "".join(CHART).replace(" ", "")
+def build_chart(song=SONGS[0], difficulty=0):
+    slots = "".join(song.chart).replace(" ", "")
     notes = []
     for index, key in enumerate(slots):
         if key == ".":
             continue
-        note = Note(index / 2, int(key) - 1)
-        if note.beat in HOLD_BEATS:
+        note = Note(index / 2, int(key) - 1, song.offset)
+        if note.beat in song.holds:
             note.end_time = note.time + 2 * BEAT
         notes.append(note)
-    return notes
+
+    # Keep the original rhythm underneath both harder arrangements.
+    # Reserve adjacent slots on each key, including the full length of holds.
+    reserved = [set() for _ in slots]
+    occupied = set()
+
+    def reserve(note):
+        start = int(note.beat * 2)
+        occupied.add(start)
+        end = start + (4 if note.end_time > note.time else 0)
+        for i in range(max(0, start - 1), min(len(slots), end + 2)):
+            reserved[i].add(note.lane)
+
+    for note in notes:
+        reserve(note)
+    last = max(occupied)
+    for tier in range(difficulty):
+        for bar in range(2, last // 8 + 1):
+            # Rotate offbeat accents. Hard also pairs downbeats across hands.
+            accents = (3, 5, 1, 7)
+            first = (bar + 2 * tier) % 4
+            targets = [accents[first]]
+            if bar % 2 or tier:
+                targets.append(accents[(first + 1) % 4])
+            if tier and bar % 2 == 0:
+                targets.append(0)
+            for slot in targets:
+                i = bar * 8 + slot
+                if i > last or (slot and i in occupied):
+                    continue
+                lane = (bar + slot + tier) % 4
+                if slot == 0:
+                    lane = (int(slots[i]) - 1 + 2) % 4
+                for step in range(4):
+                    candidate = (lane + step) % 4
+                    if candidate not in reserved[i]:
+                        extra = Note(i / 2, candidate, song.offset)
+                        notes.append(extra)
+                        reserve(extra)
+                        break
+    return sorted(notes, key=lambda n: n.time)
 
 
 def load_hit_sound():
@@ -145,7 +226,8 @@ class ButtonMenu:
                 return self.options[self.selected]
             if event.key in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT,
                              pygame.K_w, pygame.K_s, pygame.K_a, pygame.K_d):
-                self.selected = (self.selected + 1) % len(self.options)
+                step = -1 if event.key in (pygame.K_UP, pygame.K_LEFT, pygame.K_w, pygame.K_a) else 1
+                self.selected = (self.selected + step) % len(self.options)
         elif event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
             for i, button in enumerate(self.buttons):
                 if button.collidepoint(event.pos):
@@ -168,7 +250,8 @@ class TitleMenu(ButtonMenu):
     def __init__(self):
         super().__init__(("NEW GAME", "EXIT"), "EXIT", 54, 350, 260)
         image = pygame.image.load(Path(__file__).with_name("assets") / "neon_tap_title.png")
-        self.poster = pygame.transform.smoothscale(image.convert(), (WINDOW_W, WINDOW_H))
+        self.art = pygame.transform.smoothscale(image.convert(), (WINDOW_W, WINDOW_H))
+        self.poster = self.art.copy()
         title = pygame.font.Font(None, 116)
         title.set_italic(True)
         for word, color, y in (("NEON", WHITE, 156), ("TAP", (65, 245, 255), 232)):
@@ -184,6 +267,143 @@ class TitleMenu(ButtonMenu):
     def draw(self, screen):
         screen.blit(self.poster, (0, 0))
         super().draw(screen)
+
+
+class LevelMenu:
+    preview_start = 15.0
+
+    def __init__(self):
+        self.song_index = self.difficulty = self.focus = 0
+        self.rows = [pygame.Rect(496, y, 354, 88) for y in (159, 265)]
+        self.play = pygame.Rect(496, 425, 354, 66)
+        self.back = pygame.Rect(496, 507, 354, 52)
+        self.heading = pygame.font.Font(None, 76)
+        self.heading.set_italic(True)
+        self.value = pygame.font.Font(None, 34)
+        self.small = pygame.font.Font(None, 23)
+        self.preview_at = 0
+        self.streaming = False
+
+    @property
+    def song(self):
+        return SONGS[self.song_index]
+
+    def refresh(self, restart=True):
+        self.notes = build_chart(self.song, self.difficulty)
+        self.holds = sum(n.end_time > n.time for n in self.notes)
+        if restart:
+            self.stop()
+            # Skip loading intermediate tracks while browsing quickly.
+            self.preview_at = pygame.time.get_ticks() + 220
+
+    def stop(self):
+        if self.streaming:
+            pygame.mixer.music.stop()
+            pygame.mixer.music.unload()
+            self.streaming = False
+
+    def preview_time(self):
+        elapsed = (pygame.time.get_ticks() - self.preview_at) / 1000
+        if elapsed >= 0 and pygame.mixer.get_init():
+            if not self.streaming:
+                pygame.mixer.music.load(str(Path(__file__).with_name("assets") / self.song.filename))
+                pygame.mixer.music.set_volume(0.38)
+                self.streaming = True
+            if not pygame.mixer.music.get_busy():
+                pygame.mixer.music.play(start=self.preview_start, fade_ms=300)
+            elapsed = pygame.mixer.music.get_pos() / 1000
+        return self.preview_start + max(0, elapsed) % (SONG_END - self.preview_start)
+
+    def adjust(self, step):
+        if self.focus == 0:
+            self.song_index = (self.song_index + step) % len(SONGS)
+            self.refresh()
+        elif self.focus == 1:
+            self.difficulty = (self.difficulty + step) % len(DIFFICULTIES)
+            self.refresh(restart=False)
+
+    def handle_event(self, event):
+        if event.type == pygame.KEYDOWN:
+            key = event.key
+            if key == pygame.K_ESCAPE:
+                return "BACK"
+            if key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                return "BACK" if self.focus == 3 else "PLAY"
+            if key in (pygame.K_UP, pygame.K_w, pygame.K_DOWN, pygame.K_s):
+                self.focus = (self.focus + (-1 if key in (pygame.K_UP, pygame.K_w) else 1)) % 4
+            elif key in (pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d):
+                self.adjust(-1 if key in (pygame.K_LEFT, pygame.K_a) else 1)
+            elif len(SONGS) > 10 and key in (pygame.K_PAGEUP, pygame.K_PAGEDOWN):
+                self.focus = 0
+                self.adjust(-10 if key == pygame.K_PAGEUP else 10)
+        elif event.type == pygame.MOUSEWHEEL:
+            self.adjust(-event.y)
+        elif event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
+            for i, rect in enumerate([*self.rows, self.play, self.back]):
+                if not rect.collidepoint(event.pos):
+                    continue
+                self.focus = i
+                if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    if i >= 2:
+                        return "PLAY" if i == 2 else "BACK"
+                    self.adjust(-1 if event.pos[0] < rect.centerx else 1)
+
+    def draw_preview(self, screen):
+        now = self.preview_time()
+        field = pygame.Rect(50, 159, 396, 400)
+        screen.fill((10, 6, 28), field)
+        screen.set_clip(field)
+        for lane, color in enumerate(LANE_COLORS):
+            x = field.left + 99 * lane
+            pygame.draw.rect(screen, (19, 17, 40), (x, field.y, 98, field.height))
+            pygame.draw.rect(screen, color, (x + 10, 506, 79, 16), 2, border_radius=5)
+            key = self.small.render(str(lane + 1), True, GRAY)
+            screen.blit(key, key.get_rect(center=(x + 49, 540)))
+        pygame.draw.line(screen, CYAN, (50, 514), (445, 514), 2)
+        for note in self.notes:
+            if note.end_time < now - 0.08 or note.time > now + 2:
+                continue
+            x = 99 + note.lane * 99
+            y = min(514, round(514 - (note.time - now) * 195))
+            color = LANE_COLORS[note.lane]
+            if note.end_time > note.time:
+                tail = round(514 - (note.end_time - now) * 195)
+                pygame.draw.rect(screen, tuple(v // 2 for v in color),
+                                 (x - 16, tail, 32, max(0, y - tail)), border_radius=5)
+            pygame.draw.rect(screen, WHITE if now >= note.time else color,
+                             (x - 35, y - 8, 70, 16), border_radius=5)
+        screen.set_clip(None)
+
+    def draw(self, screen):
+        def label(text, font, color, x, y):
+            img = font.render(text, True, color)
+            screen.blit(img, img.get_rect(center=(x, y)))
+
+        screen.fill((10, 6, 28))
+        label("SELECT LEVEL", self.heading, WHITE, 450, 72)
+        label("LIVE PREVIEW", self.small, CYAN, 248, 135)
+        self.draw_preview(screen)
+        values = (self.song.title, DIFFICULTIES[self.difficulty])
+        captions = (f"SONG   {self.song_index + 1} / {len(SONGS)}", "DIFFICULTY")
+        for i, rect in enumerate([*self.rows, self.play, self.back]):
+            pygame.draw.rect(screen, CYAN if i == 2 else (33, 26, 62), rect, border_radius=8)
+            if self.focus == i:
+                pygame.draw.rect(screen, WHITE if i == 2 else CYAN, rect, 3, border_radius=8)
+            x, y = rect.center
+            if i < 2:
+                label(captions[i], self.small, CYAN, x, y - 17)
+                label(values[i], self.value, WHITE, x, y + 13)
+                for side in (-1, 1):
+                    edge = x + side * 145
+                    pygame.draw.lines(screen, CYAN, False,
+                                      [(edge, y - 9), (edge + side * 9, y), (edge, y + 9)], 3)
+            else:
+                label("PLAY" if i == 2 else "BACK", self.value, BG_TOP if i == 2 else WHITE, x, y)
+        label(f"{len(self.notes)} NOTES   /   {self.holds} HOLDS", self.small, WHITE, 673, 389)
+        label("W / S   Select      A / D   Change      Enter   Play      Esc   Back",
+              self.small, GRAY, 450, 623)
+        if len(SONGS) > 10:
+            label("Page Up / Down   Jump 10 songs", self.small, GRAY, 450, 654)
 
 
 class Game:
@@ -207,7 +427,6 @@ class Game:
         self.music = None
         self.hit_sfx = None
         if pygame.mixer.get_init():
-            self.music = pygame.mixer.Sound(Path(__file__).with_name("assets") / "neon_tap.ogg")
             try:
                 self.hit_sfx = load_hit_sound()
             except ImportError:
@@ -216,6 +435,10 @@ class Game:
         self.background = self.make_background()
 
         self.menu = TitleMenu()
+        self.song = SONGS[0]
+        self.difficulty = 0
+        self.level_menu = LevelMenu()
+        self.menus = {TITLE: self.menu, LEVEL_SELECT: self.level_menu}
         self.pause_menu = ButtonMenu(("RESUME", "EXIT TO MAIN MENU"), "RESUME",
                                      WINDOW_W // 2 - 170, 320, 340)
         self.state = TITLE
@@ -255,7 +478,10 @@ class Game:
 
     # -- lifecycle ----------------------------------------------------------
     def start_game(self):
-        self.notes = build_chart()
+        self.notes = build_chart(self.song, self.difficulty)
+        if pygame.mixer.get_init():
+            path = Path(__file__).with_name("assets") / self.song.filename
+            self.music = pygame.mixer.Sound(path)
         self.regrip_until = 0.0
         self.song_start = pygame.time.get_ticks()
         self.paused_ms = 0
@@ -431,7 +657,7 @@ class Game:
             return
 
         self.song_time = self.current_time()
-        self.beat = max(0, self.song_time - BEAT_OFFSET) / BEAT
+        self.beat = max(0, self.song_time - self.song.offset) / BEAT
         beat_now = int(self.beat)
         if beat_now != self.last_beat:
             self.last_beat = beat_now
@@ -453,9 +679,14 @@ class Game:
             self.finish_song()
 
     # -- drawing ------------------------------------------------------------
+    def select_level(self):
+        self.state = LEVEL_SELECT
+        self.level_menu.focus = 0
+        self.level_menu.refresh()
+
     def draw(self):
-        if self.state == TITLE:
-            self.menu.draw(self.screen)
+        if self.state in self.menus:
+            self.menus[self.state].draw(self.screen)
             pygame.display.flip()
             return
         self.screen.blit(self.background, (0, 0))
@@ -581,6 +812,8 @@ class Game:
         acc = self.font_hud.render(f"{self.accuracy():.2f}%", True, WHITE)
         self.screen.blit(acc, (WINDOW_W - acc.get_width() - 20, 14))
 
+        self.center_text(f"{self.song.title}   /   {DIFFICULTIES[self.difficulty]}",
+                         self.font_small, CYAN, WINDOW_W // 2, 46)
         progress = min(1.0, self.song_time / SONG_END)
         pygame.draw.rect(self.screen, (24, 52, 70), (0, 60, WINDOW_W, 4))
         pygame.draw.rect(self.screen, (90, 220, 255), (0, 60, int(WINDOW_W * progress), 4))
@@ -606,9 +839,8 @@ class Game:
             self.center_text("FULL COMBO!", self.font_mid, (125, 255, 150),
                              WINDOW_W // 2, 485)
 
-        if pygame.time.get_ticks() // 500 % 2 == 0:
-            self.center_text("PRESS SPACE TO PLAY AGAIN", self.font_mid, WHITE,
-                             WINDOW_W // 2, 555)
+        self.center_text("SPACE   Retry      ESC   Select level", self.font, WHITE,
+                         WINDOW_W // 2, 555)
 
     def draw_paused(self):
         overlay = pygame.Surface((WINDOW_W, WINDOW_H), pygame.SRCALPHA)
@@ -635,12 +867,21 @@ class Game:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
-                elif self.state == TITLE:
-                    action = self.menu.handle_event(event)
-                    if action == "NEW GAME":
-                        self.start_game()
-                    elif action == "EXIT":
+                elif self.state in self.menus:
+                    menu = self.menus[self.state]
+                    action = menu.handle_event(event)
+                    if action == "EXIT":
                         running = False
+                    elif action == "NEW GAME":
+                        self.select_level()
+                    elif action == "BACK":
+                        self.level_menu.stop()
+                        self.state = TITLE
+                    elif action == "PLAY":
+                        self.level_menu.stop()
+                        self.song = self.level_menu.song
+                        self.difficulty = self.level_menu.difficulty
+                        self.start_game()
                 elif self.state == PAUSED:
                     if self.auto_paused:
                         if event.type == pygame.WINDOWFOCUSGAINED:
@@ -660,7 +901,7 @@ class Game:
                         if self.state == PLAYING:
                             self.pause()
                         else:
-                            running = False
+                            self.select_level()
                     elif event.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER):
                         if self.state == RESULTS:
                             self.start_game()
