@@ -16,7 +16,9 @@ Controls:
     Esc            Pause / resume during play, back in menus and results, quit on title
 """
 
+import asyncio
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +27,7 @@ import pygame
 # ---------------------------------------------------------------------------
 # Layout / timing
 # ---------------------------------------------------------------------------
+WEB = sys.platform == "emscripten"
 WINDOW_W = 1280
 WINDOW_H = 720
 LANE_COUNT = 4
@@ -129,22 +132,6 @@ def build_chart(song=SONGS[0], difficulty=0, plays=DEFAULT_PLAYS):
     return notes
 
 
-def load_hit_sound():
-    import numpy as np
-
-    sr = 44100
-    def make_sound(wave, volume):
-        peak = float(np.max(np.abs(wave))) or 1.0
-        data = (wave / peak * 32767.0 * volume).astype(np.int16)
-        return pygame.sndarray.make_sound(np.column_stack((data, data)))
-
-    # Short hit tick
-    n = int(0.045 * sr)
-    t = np.arange(n) / sr
-    tick = np.sin(2 * np.pi * 1250 * t) * np.exp(-t * 90)
-    return make_sound(tick, 0.2)
-
-
 # ---------------------------------------------------------------------------
 # Game
 # ---------------------------------------------------------------------------
@@ -218,7 +205,7 @@ class ResultsMenu(ButtonMenu):
 
 class TitleMenu(ButtonMenu):
     def __init__(self):
-        super().__init__(("NEW GAME", "EXIT"), "EXIT", 130, 362, 340)
+        super().__init__(("NEW GAME",) if WEB else ("NEW GAME", "EXIT"), "EXIT", 130, 362, 340)
         image = pygame.image.load(Path(__file__).with_name("assets") / "neon_tap_title.png")
         # Extend only the empty sky at left, keeping the character proportional.
         width = round(image.get_width() * WINDOW_H / image.get_height())
@@ -424,10 +411,7 @@ class Game:
         self.music = None
         self.hit_sfx = None
         if pygame.mixer.get_init():
-            try:
-                self.hit_sfx = load_hit_sound()
-            except ImportError:
-                pass
+            self.hit_sfx = pygame.mixer.Sound(str(ASSETS / "neon_tap_hit.ogg"))
 
         self.background = self.make_background()
 
@@ -437,7 +421,7 @@ class Game:
         self.level_menu = LevelMenu()
         self.menus = {TITLE: self.menu, LEVEL_SELECT: self.level_menu}
         self.pause_menu = ButtonMenu(
-            ("RESUME", "NEXT LEVEL", "EXIT TO LEVEL SELECT", "EXIT GAME"),
+            ("RESUME", "NEXT LEVEL", "EXIT TO LEVEL SELECT") + (() if WEB else ("EXIT GAME",)),
             "RESUME", WINDOW_W // 2 - 190, 290, 380)
         self.exit_menu = ButtonMenu(("YES", "NO"), "NO",
                                     WINDOW_W // 2 - 190, 340, 380)
@@ -703,7 +687,7 @@ class Game:
         if view.size == self.screen.get_size():
             self.window.blit(self.screen, view)
         else:
-            pygame.transform.smoothscale(self.screen, view.size, self.window.subsurface(view))
+            self.window.blit(pygame.transform.smoothscale(self.screen, view.size), view)
         pygame.display.flip()
 
     def draw(self):
@@ -896,10 +880,10 @@ class Game:
         self.screen.blit(img, (cx - img.get_width() // 2, cy - img.get_height() // 2))
 
     # -- main loop ----------------------------------------------------------
-    def run(self):
+    async def run(self):
         running = True
         while running:
-            dt = min(self.clock.tick(FPS) / 1000.0, 0.05)
+            dt = min(self.clock.tick(0 if WEB else FPS) / 1000.0, 0.05)
             for event in pygame.event.get():
                 if event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
                     view = self.viewport()
@@ -913,7 +897,7 @@ class Game:
                 elif self.state in self.menus:
                     menu = self.menus[self.state]
                     action = menu.handle_event(event)
-                    if action == "EXIT":
+                    if action == "EXIT" and not WEB:
                         running = False
                     elif action == "NEW GAME":
                         self.select_level()
@@ -969,12 +953,13 @@ class Game:
                     self.pause(automatic=True)
             self.update(dt)
             self.draw()
+            await asyncio.sleep(0)
         pygame.quit()
 
 
-def main():
-    Game().run()
+async def main():
+    await Game().run()
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
