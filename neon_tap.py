@@ -2,13 +2,12 @@
 Neon Tap - a four-lane falling-note rhythm game built with Pygame.
 
 Notes fall down four lanes and you hit them as they cross the judgment
-line: 1 2 3 4. Hit windows are +/-100 ms for PERFECT and +/-180 ms for GOOD;
+line: 1 2 3 4. Hit windows are +/-65 ms for PERFECT and +/-180 ms for GOOD;
 missing a note breaks your combo, and your accuracy decides your rank at
-the end of the song. The music is synthesized with numpy, and the chart is
-generated procedurally, with splash art in assets/neon_tap_title.png.
+the end of the song. The soundtrack and splash art live in assets/.
 
 Controls:
-    1 2 3 4        Hit lanes 1-4
+    1 2 3 4        Hit lanes 1-4, holding long notes through the tail
     Space / Enter  Select / retry
     Arrows / WASD  Navigate menu
     Esc            Pause / resume during play, quit on title or results
@@ -29,15 +28,15 @@ LANES_X = (WINDOW_W - LANE_W * LANE_COUNT) // 2
 JUDGE_Y = 590
 FPS = 60
 
-BPM = 132
+BPM = 128
 BEAT = 60.0 / BPM
-BARS = 40
-SONG_BEATS = BARS * 4
-SONG_END = SONG_BEATS * BEAT + 1.0
+BEAT_OFFSET = 0.080  # first attack in neon_tap.ogg
+SONG_END = 75.0
 FALL_SPEED = 320.0          # pixels per second
 
-PERFECT_WINDOW = 0.100      # seconds
+PERFECT_WINDOW = 0.065      # seconds
 GOOD_WINDOW = 0.180
+RELEASE_GRACE = 0.100
 GOOD_CREDIT = 0.75
 
 # Game states
@@ -64,24 +63,32 @@ BG_TOP = (8, 8, 22)
 BG_BOTTOM = (26, 12, 44)
 
 # ---------------------------------------------------------------------------
-# Four-bar phrases, one tap on beats 1 and 3. Start on the middle
-# keys, then introduce the outer keys in pairs before moving across.
-# ---------------------------------------------------------------------------
-INTRO_PHRASE = (1, 1, 2, 2, 1, 2, 1, 2)
-PHRASES = (
-    (0, 0, 1, 1, 2, 2, 3, 3),
-    (3, 2, 1, 0, 0, 1, 2, 3),
-    (3, 2, 3, 2, 1, 0, 1, 0),
-    (0, 1, 2, 3, 3, 2, 1, 0),
+# Four bars per row, eight half-beat slots per bar. Digits are lane keys.
+# Start with steady taps, then introduce pickups and taps under holds.
+CHART = (
+    "........ ........ 2.2.3.2. 3.....4.",
+    "2.3.2.1. 1.....2. 1.2.3.4. 4.3.2..1",
+    "2.3.4.3. 4.....3. 4.3.2.1. 2..34.2.",
+    "1.2.34.. 2.3.4.3. 4.32..1. 2.3.2.1.",
+    "2..32.1. 1...3.2. 1.2.3.4. 3.2..12.",
+    "4.3.2.3. 2.12..3. 1.2.34.. 3.1...2.",
+    "3.2.1.2. 1.3...4. 2.34..3. 4.2...1.",
+    "3.2.1.2. 2.4...3. 1.23..4. 3.1...2.",
+    "4.32..3. 1.3...4. 1.2.34.3 2.3..21.",
+    "2.34..3. 2.1.23.2 3.1..... ........",
 )
+# Start beats of two-beat holds. Other lanes can still be played underneath.
+HOLD_BEATS = {12, 20, 36, 68, 92, 100, 108, 116, 124, 132, 152}
 
 
 class Note:
-    __slots__ = ("beat", "time", "lane", "state")
+    __slots__ = ("beat", "time", "lane", "state", "end_time", "start_delta")
 
     def __init__(self, beat, lane):
         self.beat = beat
-        self.time = beat * BEAT
+        self.time = BEAT_OFFSET + beat * BEAT
+        self.end_time = self.time
+        self.start_delta = 0.0
         self.lane = lane
         self.state = "pending"
 
@@ -91,93 +98,32 @@ def lane_center(lane):
 
 
 def build_chart():
-    """Leave two bars for the count-in and repeat the same route on retries."""
+    slots = "".join(CHART).replace(" ", "")
     notes = []
-    for i, beat in enumerate(range(8, SONG_BEATS, 2)):
-        phrase, step = divmod(i, len(INTRO_PHRASE))
-        lanes = INTRO_PHRASE if phrase == 0 else PHRASES[(phrase - 1) % len(PHRASES)]
-        notes.append(Note(beat, lanes[step]))
+    for index, key in enumerate(slots):
+        if key == ".":
+            continue
+        note = Note(index / 2, int(key) - 1)
+        if note.beat in HOLD_BEATS:
+            note.end_time = note.time + 2 * BEAT
+        notes.append(note)
     return notes
 
 
-# ---------------------------------------------------------------------------
-# Audio synthesis
-# ---------------------------------------------------------------------------
-def build_audio():
-    """Synthesize the 8-bar music loop and the hit tick."""
+def load_hit_sound():
     import numpy as np
 
     sr = 44100
-    bars = 8
-    bar_s = BEAT * 4
-    total = int(round(sr * bar_s * bars))
-    mix = np.zeros(total)
-
-    def add(signal, when, vol=1.0):
-        start = int(round(when * sr))
-        if start >= total:
-            return
-        end = min(total, start + len(signal))
-        mix[start:end] += signal[:end - start] * vol
-
-    def tone(freq, dur, decay, square=False):
-        n = max(1, int(round(dur * sr)))
-        t = np.arange(n) / sr
-        wave = np.sign(np.sin(2 * np.pi * freq * t)) if square else np.sin(2 * np.pi * freq * t)
-        env = np.minimum(1.0, t / 0.004) * np.exp(-t / decay)
-        return wave * env
-
     def make_sound(wave, volume):
         peak = float(np.max(np.abs(wave))) or 1.0
         data = (wave / peak * 32767.0 * volume).astype(np.int16)
         return pygame.sndarray.make_sound(np.column_stack((data, data)))
 
-    # Drums
-    n = int(0.18 * sr)
-    tk = np.arange(n) / sr
-    kick = np.sin(2 * np.pi * np.cumsum(50 + 90 * np.exp(-tk * 25)) / sr) * np.exp(-tk * 13)
-
-    n = int(0.16 * sr)
-    ts = np.arange(n) / sr
-    snare = (np.random.uniform(-1, 1, n) * 0.7 + np.sin(2 * np.pi * 190 * ts) * 0.3) * np.exp(-ts * 28)
-
-    n = int(0.05 * sr)
-    th = np.arange(n) / sr
-    hat = np.random.uniform(-1, 1, n) * np.exp(-th * 90)
-
-    roots = (110.00, 87.31, 130.81, 98.00, 110.00, 87.31, 98.00, 130.81)
-    pent = (440.00, 523.25, 587.33, 659.25, 783.99)
-    lead = (0, 2, 4, 2, 1, 3, 2, 4)
-
-    for bar in range(bars):
-        t0 = bar * bar_s
-        for b in range(4):
-            add(kick, t0 + b * BEAT, 0.75)
-        add(snare, t0 + BEAT, 0.35)
-        add(snare, t0 + 3 * BEAT, 0.35)
-        for i in range(8):
-            add(hat, t0 + i * BEAT / 2, 0.13 if i % 2 else 0.07)
-
-        root = roots[bar % len(roots)]
-        for i in range(8):
-            semis = 0 if i % 2 == 0 else 12
-            add(tone(root * 2 ** (semis / 12.0), BEAT * 0.4, 0.09, square=True),
-                t0 + i * BEAT / 2, 0.15)
-
-        for i in range(8):
-            if i in (3, 7):
-                continue
-            add(tone(pent[lead[i]], BEAT * 0.30, 0.08), t0 + i * BEAT / 2, 0.10)
-
-    music = make_sound(mix, 0.6)
-
     # Short hit tick
     n = int(0.045 * sr)
     t = np.arange(n) / sr
     tick = np.sin(2 * np.pi * 1250 * t) * np.exp(-t * 90)
-    hit_sound = make_sound(tick, 0.5)
-
-    return music, hit_sound
+    return make_sound(tick, 0.5)
 
 
 # ---------------------------------------------------------------------------
@@ -232,6 +178,8 @@ class TitleMenu(ButtonMenu):
             self.poster.blit(label, label.get_rect(center=(184, y)))
         hint = pygame.font.Font(None, 23).render("Tap  1  2  3  4  on the line", True, WHITE)
         self.poster.blit(hint, hint.get_rect(center=(184, 526)))
+        help_text = pygame.font.Font(None, 21).render("Hold long notes while tapping", True, CYAN)
+        self.poster.blit(help_text, help_text.get_rect(center=(184, 550)))
 
     def draw(self, screen):
         screen.blit(self.poster, (0, 0))
@@ -258,10 +206,12 @@ class Game:
 
         self.music = None
         self.hit_sfx = None
-        try:
-            self.music, self.hit_sfx = build_audio()
-        except Exception:
-            pass
+        if pygame.mixer.get_init():
+            self.music = pygame.mixer.Sound(Path(__file__).with_name("assets") / "neon_tap.ogg")
+            try:
+                self.hit_sfx = load_hit_sound()
+            except ImportError:
+                pass
 
         self.background = self.make_background()
 
@@ -306,6 +256,7 @@ class Game:
     # -- lifecycle ----------------------------------------------------------
     def start_game(self):
         self.notes = build_chart()
+        self.regrip_until = 0.0
         self.song_start = pygame.time.get_ticks()
         self.paused_ms = 0
         self.song_time = 0.0
@@ -330,7 +281,7 @@ class Game:
             try:
                 pygame.mixer.stop()
                 self.music.set_volume(0.55)
-                self.music_channel = self.music.play(loops=-1)
+                self.music_channel = self.music.play()
             except pygame.error:
                 self.music_channel = None
 
@@ -348,6 +299,11 @@ class Game:
 
     def unpause(self):
         self.paused_ms += pygame.time.get_ticks() - self.pause_started
+        keys = pygame.key.get_pressed()
+        for key, lane in LANE_KEYS.items():
+            self.lane_pressed[lane] = keys[key]
+        # Allow a moment to re-grip a hold after switching windows.
+        self.regrip_until = self.current_time() + 0.3
         self.state = PLAYING
         if self.music_channel is not None:
             self.music_channel.unpause()
@@ -405,7 +361,27 @@ class Game:
         if best is None:
             return
 
-        if best_delta <= PERFECT_WINDOW:
+        best.start_delta = best_delta
+        if best.end_time > best.time:
+            best.state = "holding"
+        else:
+            self.hit_note(best)
+        if self.hit_sfx is not None:
+            self.hit_sfx.play()
+
+    def release_lane(self, lane):
+        self.lane_pressed[lane] = False
+        for note in self.notes:
+            if note.lane == lane and note.state == "holding":
+                if self.current_time() + RELEASE_GRACE >= note.end_time:
+                    self.hit_note(note)
+                else:
+                    self.miss_note(note)
+                break
+
+    def hit_note(self, note):
+        lane = note.lane
+        if note.start_delta <= PERFECT_WINDOW:
             self.perfects += 1
             points = 1000
             text = "PERFECT"
@@ -416,7 +392,7 @@ class Game:
             text = "GOOD"
             color = (255, 215, 120)
 
-        best.state = "hit"
+        note.state = "hit"
         self.combo += 1
         self.max_combo = max(self.max_combo, self.combo)
         self.score += points + self.combo * 5
@@ -425,8 +401,15 @@ class Game:
         self.rings.append({"x": lane_center(lane), "y": JUDGE_Y,
                            "life": 0.30, "max_life": 0.30,
                            "color": LANE_COLORS[lane]})
-        if self.hit_sfx is not None:
-            self.hit_sfx.play()
+
+    def miss_note(self, note):
+        note.state = "missed"
+        self.misses += 1
+        self.combo = 0
+        self.miss_flash = 1.0
+        self.popups.append({"text": "MISS", "x": lane_center(note.lane),
+                            "y": JUDGE_Y - 46, "life": 0.45,
+                            "color": (255, 95, 105)})
 
     # -- update -------------------------------------------------------------
     def update(self, dt):
@@ -448,7 +431,7 @@ class Game:
             return
 
         self.song_time = self.current_time()
-        self.beat = self.song_time / BEAT
+        self.beat = max(0, self.song_time - BEAT_OFFSET) / BEAT
         beat_now = int(self.beat)
         if beat_now != self.last_beat:
             self.last_beat = beat_now
@@ -459,13 +442,12 @@ class Game:
             if note.time > cutoff:
                 break
             if note.state == "pending":
-                note.state = "missed"
-                self.misses += 1
-                self.combo = 0
-                self.miss_flash = 1.0
-                self.popups.append({"text": "MISS", "x": lane_center(note.lane),
-                                    "y": JUDGE_Y - 46, "life": 0.45,
-                                    "color": (255, 95, 105)})
+                self.miss_note(note)
+            elif note.state == "holding":
+                if not self.lane_pressed[note.lane] and self.song_time >= self.regrip_until:
+                    self.miss_note(note)
+                elif self.song_time >= note.end_time:
+                    self.hit_note(note)
 
         if self.song_time >= SONG_END:
             self.finish_song()
@@ -538,17 +520,30 @@ class Game:
 
     def draw_notes(self):
         for note in self.notes:
-            if note.state != "pending":
+            if note.state not in ("pending", "holding"):
                 continue
             y = JUDGE_Y - (note.time - self.song_time) * FALL_SPEED
+            holding = note.state == "holding"
+            if holding:
+                y = JUDGE_Y
             if y < -20 or y > JUDGE_Y + 30:
                 continue
             c = LANE_COLORS[note.lane]
             rect = pygame.Rect(LANES_X + note.lane * LANE_W + 13, int(y) - 12, LANE_W - 26, 24)
             glow = tuple(v // 3 for v in c)
+            long_note = note.end_time > note.time
+            if long_note:
+                tail = JUDGE_Y - round((note.end_time - self.song_time) * FALL_SPEED)
+                body = pygame.Rect(rect.centerx - 23, tail, 46, max(1, rect.centery - tail))
+                pygame.draw.rect(self.screen, c if holding else glow, body, border_radius=6)
+                pygame.draw.rect(self.screen, WHITE if holding else c, body, 3, border_radius=6)
+                pygame.draw.rect(self.screen, WHITE, (body.x, tail, body.width, 5), border_radius=2)
             pygame.draw.rect(self.screen, glow, rect.inflate(6, 6), border_radius=9)
             pygame.draw.rect(self.screen, c, rect, border_radius=7)
             pygame.draw.rect(self.screen, WHITE, rect, 1, border_radius=7)
+
+            if long_note:
+                self.center_text("HOLD", self.font_small, BG_TOP, *rect.center)
 
     def draw_rings(self):
         for ring in self.rings:
@@ -672,7 +667,7 @@ class Game:
                     elif event.key in LANE_KEYS and self.state == PLAYING:
                         self.press_lane(LANE_KEYS[event.key])
                 elif event.type == pygame.KEYUP and event.key in LANE_KEYS:
-                    self.lane_pressed[LANE_KEYS[event.key]] = False
+                    self.release_lane(LANE_KEYS[event.key])
                 elif event.type == pygame.WINDOWFOCUSLOST and self.state == PLAYING:
                     self.pause(automatic=True)
             self.update(dt)
