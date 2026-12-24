@@ -415,6 +415,8 @@ class Game:
         self.font_small = pygame.font.SysFont("consolas", 18)
         self.font = pygame.font.SysFont("consolas", 20, bold=True)
         self.font_hud = pygame.font.SysFont("consolas", 28, bold=True)
+        self.font_track = pygame.font.Font(None, 56)
+        self.font_track.set_italic(True)
         self.font_mid = pygame.font.SysFont("consolas", 28)
         self.font_big = pygame.font.SysFont("consolas", 56, bold=True)
         self.results_menu = ResultsMenu()
@@ -434,8 +436,12 @@ class Game:
         self.difficulty = 0
         self.level_menu = LevelMenu()
         self.menus = {TITLE: self.menu, LEVEL_SELECT: self.level_menu}
-        self.pause_menu = ButtonMenu(("RESUME", "NEXT LEVEL", "EXIT TO LEVEL SELECT"), "RESUME",
-                                     WINDOW_W // 2 - 190, 330, 380)
+        self.pause_menu = ButtonMenu(
+            ("RESUME", "NEXT LEVEL", "EXIT TO LEVEL SELECT", "EXIT GAME"),
+            "RESUME", WINDOW_W // 2 - 190, 290, 380)
+        self.exit_menu = ButtonMenu(("YES", "NO"), "NO",
+                                    WINDOW_W // 2 - 190, 340, 380)
+        self.confirming_exit = False
         self.notes = []
         self.song_start = pygame.time.get_ticks()
         self.paused_ms = 0
@@ -820,23 +826,21 @@ class Game:
 
     def draw_hud(self):
         pygame.draw.rect(self.screen, (10, 10, 17), (0, 0, WINDOW_W, 62))
-        self.blit_text(f"SCORE {self.score}", self.font_hud, WHITE, 20, 14)
-
-        counts = self.font_small.render(
-            f"PERFECT {self.perfects}    GOOD {self.goods}    MISS {self.misses}",
-            True, GRAY)
-        self.screen.blit(counts, (WINDOW_W // 2 - counts.get_width() // 2, 20))
+        self.center_text(self.song.title, self.font_track, CYAN, WINDOW_W // 2, 31)
+        self.blit_text(f"SCORE {self.score}", self.font_hud, WHITE, 20, 5)
+        self.blit_text(f"PERFECT {self.perfects}  GOOD {self.goods}  MISS {self.misses}",
+                       self.font_small, WHITE, 20, 36)
 
         acc = self.font_hud.render(f"{self.accuracy():.2f}%", True, WHITE)
         self.screen.blit(acc, acc.get_rect(topright=(WINDOW_W - 20, 5)))
         total = round(self.level_duration)
         elapsed = total if self.song_time >= self.level_duration else int(self.song_time)
-        timer = self.font_small.render(f"{format_time(elapsed)} / {format_time(total)}", True, CYAN)
-        self.screen.blit(timer, timer.get_rect(midright=(WINDOW_W - 20, 46)))
-
         play = min(self.plays, int(self.song_time / self.song.duration) + 1)
-        self.center_text(f"{self.song.title}   /   {DIFFICULTIES[self.difficulty]}   /   {play} of {self.plays}",
-                         self.font_small, CYAN, WINDOW_W // 2, 46)
+        details = (f"{DIFFICULTIES[self.difficulty]}  /  {play} of {self.plays}  /  "
+                   f"{format_time(elapsed)} / {format_time(total)}")
+        info = self.font_small.render(details, True, WHITE)
+        self.screen.blit(info, info.get_rect(midright=(WINDOW_W - 20, 46)))
+
         progress = min(1.0, self.song_time / self.level_duration)
         pygame.draw.rect(self.screen, (24, 52, 70), (0, 60, WINDOW_W, 4))
         pygame.draw.rect(self.screen, (90, 220, 255), (0, 60, int(WINDOW_W * progress), 4))
@@ -873,7 +877,12 @@ class Game:
         overlay = pygame.Surface((WINDOW_W, WINDOW_H), pygame.SRCALPHA)
         overlay.fill((5, 4, 14, 165))
         self.screen.blit(overlay, (0, 0))
-        self.center_text("PAUSED", self.font_big, CYAN, WINDOW_W // 2, 255)
+        if self.confirming_exit:
+            self.center_text("EXIT GAME?", self.font_big, CYAN, WINDOW_W // 2, 220)
+            self.center_text("Your current run will be lost.", self.font, WHITE, WINDOW_W // 2, 280)
+            self.exit_menu.draw(self.screen)
+            return
+        self.center_text("PAUSED", self.font_big, CYAN, WINDOW_W // 2, 215)
         if self.auto_paused:
             self.center_text("Return to the window to resume", self.font, WHITE, WINDOW_W // 2, 350)
         else:
@@ -921,8 +930,18 @@ class Game:
                         if event.type == pygame.WINDOWFOCUSGAINED:
                             self.unpause()
                         continue
+                    if self.confirming_exit:
+                        action = self.exit_menu.handle_event(event)
+                        if action == "NO":
+                            self.confirming_exit = False
+                        elif action == "YES":
+                            running = False
+                        continue
                     action = self.pause_menu.handle_event(event)
-                    if action == "RESUME":
+                    if action == "EXIT GAME":
+                        self.confirming_exit = True
+                        self.exit_menu.selected = 0
+                    elif action == "RESUME":
                         self.unpause()
                     elif action == "NEXT LEVEL":
                         self.start_next_level()
