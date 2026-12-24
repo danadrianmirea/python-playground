@@ -22,15 +22,15 @@ import pygame
 # ---------------------------------------------------------------------------
 # Layout / timing
 # ---------------------------------------------------------------------------
-WINDOW_W = 900
-WINDOW_H = 700
+WINDOW_W = 1280
+WINDOW_H = 720
 LANE_COUNT = 4
-LANE_W = 110
+LANE_W = 144
 LANES_X = (WINDOW_W - LANE_W * LANE_COUNT) // 2
-JUDGE_Y = 590
+JUDGE_Y = WINDOW_H - 110
 FPS = 60
 
-FALL_SPEED = 320.0          # pixels per second
+FALL_SPEED = 320.0 * (JUDGE_Y - 64) / (590 - 64)  # preserve travel time below HUD
 
 PERFECT_WINDOW = 0.065      # seconds
 GOOD_WINDOW = 0.180
@@ -161,21 +161,28 @@ class ButtonMenu:
 
 class TitleMenu(ButtonMenu):
     def __init__(self):
-        super().__init__(("NEW GAME", "EXIT"), "EXIT", 54, 350, 260)
+        super().__init__(("NEW GAME", "EXIT"), "EXIT", 130, 362, 340)
         image = pygame.image.load(Path(__file__).with_name("assets") / "neon_tap_title.png")
-        self.art = pygame.transform.smoothscale(image.convert(), (WINDOW_W, WINDOW_H))
-        self.poster = self.art.copy()
-        title = pygame.font.Font(None, 116)
+        # Extend only the empty sky at left, keeping the character proportional.
+        width = round(image.get_width() * WINDOW_H / image.get_height())
+        art = pygame.transform.smoothscale(image.convert(), (width, WINDOW_H))
+        sky = art.subsurface((0, 0, width // 8, WINDOW_H))
+        self.poster = pygame.Surface((WINDOW_W, WINDOW_H)).convert()
+        self.poster.blit(art, (WINDOW_W - width, 0))
+        self.poster.blit(pygame.transform.smoothscale(
+            sky, (WINDOW_W - width + sky.get_width(), WINDOW_H)), (0, 0))
+        cx = self.buttons[0].centerx
+        title = pygame.font.Font(None, 138)
         title.set_italic(True)
-        for word, color, y in (("NEON", WHITE, 156), ("TAP", (65, 245, 255), 232)):
+        for word, color, y in (("NEON", WHITE, 156), ("TAP", (65, 245, 255), 246)):
             shadow = title.render(word, True, (245, 19, 151))
-            self.poster.blit(shadow, shadow.get_rect(center=(181, y + 5)))
+            self.poster.blit(shadow, shadow.get_rect(center=(cx - 3, y + 5)))
             label = title.render(word, True, color)
-            self.poster.blit(label, label.get_rect(center=(184, y)))
-        hint = pygame.font.Font(None, 23).render("Tap  1  2  3  4  on the line", True, WHITE)
-        self.poster.blit(hint, hint.get_rect(center=(184, 526)))
-        help_text = pygame.font.Font(None, 21).render("Hold long notes while tapping", True, CYAN)
-        self.poster.blit(help_text, help_text.get_rect(center=(184, 550)))
+            self.poster.blit(label, label.get_rect(center=(cx, y)))
+        hint = pygame.font.Font(None, 27).render("Tap  1  2  3  4  on the line", True, WHITE)
+        self.poster.blit(hint, hint.get_rect(center=(cx, 544)))
+        help_text = pygame.font.Font(None, 24).render("Hold long notes while tapping", True, CYAN)
+        self.poster.blit(help_text, help_text.get_rect(center=(cx, 572)))
 
     def draw(self, screen):
         screen.blit(self.poster, (0, 0))
@@ -187,13 +194,14 @@ class LevelMenu:
 
     def __init__(self):
         self.song_index = self.difficulty = self.focus = 0
-        self.rows = [pygame.Rect(496, y, 354, 88) for y in (159, 265)]
-        self.play = pygame.Rect(496, 425, 354, 66)
-        self.back = pygame.Rect(496, 507, 354, 52)
+        self.field = pygame.Rect(100, 159, 536, 400)
+        self.rows = [pygame.Rect(716, y, 464, 88) for y in (159, 265)]
+        self.play = pygame.Rect(716, 425, 464, 66)
+        self.back = pygame.Rect(716, 507, 464, 52)
         self.heading = pygame.font.Font(None, 76)
         self.heading.set_italic(True)
-        self.value = pygame.font.Font(None, 34)
-        self.small = pygame.font.Font(None, 23)
+        self.value = pygame.font.Font(None, 40)
+        self.small = pygame.font.Font(None, 27)
         self.preview_at = 0
         self.streaming = False
 
@@ -263,28 +271,30 @@ class LevelMenu:
 
     def draw_preview(self, screen):
         now = self.preview_time()
-        field = pygame.Rect(50, 159, 396, 400)
+        field = self.field
+        lane_width = field.width // LANE_COUNT
+        line = field.bottom - 45
         screen.fill((10, 6, 28), field)
         screen.set_clip(field)
         for lane, color in enumerate(LANE_COLORS):
-            x = field.left + 99 * lane
-            pygame.draw.rect(screen, (19, 17, 40), (x, field.y, 98, field.height))
-            pygame.draw.rect(screen, color, (x + 10, 506, 79, 16), 2, border_radius=5)
+            x = field.left + lane_width * lane
+            pygame.draw.rect(screen, (19, 17, 40), (x, field.y, lane_width - 1, field.height))
+            pygame.draw.rect(screen, color, (x + 10, line - 8, lane_width - 20, 16), 2, border_radius=5)
             key = self.small.render(str(lane + 1), True, GRAY)
-            screen.blit(key, key.get_rect(center=(x + 49, 540)))
-        pygame.draw.line(screen, CYAN, (50, 514), (445, 514), 2)
+            screen.blit(key, key.get_rect(center=(x + lane_width // 2, line + 26)))
+        pygame.draw.line(screen, CYAN, (field.left, line), (field.right - 1, line), 2)
         for note in self.notes:
             if note.end_time < now - 0.08 or note.time > now + 2:
                 continue
-            x = 99 + note.lane * 99
-            y = min(514, round(514 - (note.time - now) * 195))
+            x = field.left + note.lane * lane_width + lane_width // 2
+            y = min(line, round(line - (note.time - now) * 195))
             color = LANE_COLORS[note.lane]
             if note.end_time > note.time:
-                tail = round(514 - (note.end_time - now) * 195)
+                tail = round(line - (note.end_time - now) * 195)
                 pygame.draw.rect(screen, tuple(v // 2 for v in color),
                                  (x - 16, tail, 32, max(0, y - tail)), border_radius=5)
             pygame.draw.rect(screen, WHITE if now >= note.time else color,
-                             (x - 35, y - 8, 70, 16), border_radius=5)
+                             (x - 50, y - 8, 100, 16), border_radius=5)
         screen.set_clip(None)
 
     def draw(self, screen):
@@ -293,8 +303,8 @@ class LevelMenu:
             screen.blit(img, img.get_rect(center=(x, y)))
 
         screen.fill((10, 6, 28))
-        label("SELECT LEVEL", self.heading, WHITE, 450, 72)
-        label(f"LIVE PREVIEW   /   {self.song.genre.upper()}", self.small, CYAN, 248, 135)
+        label("SELECT LEVEL", self.heading, WHITE, WINDOW_W // 2, 72)
+        label(f"LIVE PREVIEW   /   {self.song.genre.upper()}", self.small, CYAN, self.field.centerx, 135)
         self.draw_preview(screen)
         values = (self.song.title, DIFFICULTIES[self.difficulty])
         captions = (f"SONG   {self.song_index + 1} / {len(SONGS)}", "DIFFICULTY")
@@ -307,16 +317,16 @@ class LevelMenu:
                 label(captions[i], self.small, CYAN, x, y - 17)
                 label(values[i], self.value, WHITE, x, y + 13)
                 for side in (-1, 1):
-                    edge = x + side * 145
+                    edge = x + side * (rect.width // 2 - 36)
                     pygame.draw.lines(screen, CYAN, False,
                                       [(edge, y - 9), (edge + side * 9, y), (edge, y + 9)], 3)
             else:
                 label("PLAY" if i == 2 else "BACK", self.value, BG_TOP if i == 2 else WHITE, x, y)
-        label(f"{len(self.notes)} NOTES   /   {self.holds} HOLDS", self.small, WHITE, 673, 389)
+        label(f"{len(self.notes)} NOTES   /   {self.holds} HOLDS", self.small, WHITE, self.play.centerx, 389)
         label("W / S   Select      A / D   Change      Enter   Play      Esc   Back",
-              self.small, GRAY, 450, 623)
+              self.small, GRAY, WINDOW_W // 2, 632)
         if len(SONGS) > 10:
-            label("Page Up / Down   Jump 10 songs", self.small, GRAY, 450, 654)
+            label("Page Up / Down   Jump 10 songs", self.small, GRAY, WINDOW_W // 2, 665)
 
 
 class Game:
@@ -330,9 +340,9 @@ class Game:
         if pygame.mixer.get_init():
             pygame.mixer.set_num_channels(16)
 
-        self.font_small = pygame.font.SysFont("consolas", 15)
+        self.font_small = pygame.font.SysFont("consolas", 18)
         self.font = pygame.font.SysFont("consolas", 20, bold=True)
-        self.font_hud = pygame.font.SysFont("consolas", 24, bold=True)
+        self.font_hud = pygame.font.SysFont("consolas", 28, bold=True)
         self.font_mid = pygame.font.SysFont("consolas", 28)
         self.font_big = pygame.font.SysFont("consolas", 56, bold=True)
         self.font_rank = pygame.font.SysFont("consolas", 92, bold=True)
@@ -353,7 +363,7 @@ class Game:
         self.level_menu = LevelMenu()
         self.menus = {TITLE: self.menu, LEVEL_SELECT: self.level_menu}
         self.pause_menu = ButtonMenu(("RESUME", "EXIT TO MAIN MENU"), "RESUME",
-                                     WINDOW_W // 2 - 170, 320, 340)
+                                     WINDOW_W // 2 - 190, 330, 380)
         self.notes = []
         self.song_start = pygame.time.get_ticks()
         self.paused_ms = 0
@@ -682,7 +692,7 @@ class Game:
             long_note = note.end_time > note.time
             if long_note:
                 tail = JUDGE_Y - round((note.end_time - self.song_time) * FALL_SPEED)
-                body = pygame.Rect(rect.centerx - 23, tail, 46, max(1, rect.centery - tail))
+                body = pygame.Rect(rect.centerx - 30, tail, 60, max(1, rect.centery - tail))
                 pygame.draw.rect(self.screen, c if holding else glow, body, border_radius=6)
                 pygame.draw.rect(self.screen, WHITE if holding else c, body, 3, border_radius=6)
                 pygame.draw.rect(self.screen, WHITE, (body.x, tail, body.width, 5), border_radius=2)
