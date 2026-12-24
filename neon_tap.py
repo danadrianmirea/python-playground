@@ -71,7 +71,7 @@ BG_BOTTOM = (26, 12, 44)
 # Charts use milliseconds from the decoded audio, including any lead-in.
 # Each difficulty stores (attack, lane, release), with release == attack for taps.
 ASSETS = Path(__file__).with_name("assets")
-DEFAULT_PLAYS = 2
+DEFAULT_PLAYS = 1
 PLAY_COUNTS = (1, 2, 3)
 PLAYS_FILE = Path.home() / ".config" / "neon_tap" / "plays.txt"
 DIFFICULTIES = ("EASY", "MEDIUM", "HARD")
