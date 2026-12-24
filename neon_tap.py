@@ -2,7 +2,7 @@
 Neon Tap - a four-lane falling-note rhythm game built with Pygame.
 
 Notes fall down four lanes and you hit them as they cross the judgment
-line: 1 2 3 4. Hit windows are +/-45 ms for PERFECT and +/-90 ms for GOOD;
+line: 1 2 3 4. Hit windows are +/-100 ms for PERFECT and +/-180 ms for GOOD;
 missing a note breaks your combo, and your accuracy decides your rank at
 the end of the song. The music is synthesized with numpy, and the chart is
 generated procedurally, so there are no asset files.
@@ -12,8 +12,6 @@ Controls:
     Space / Enter  Start / retry
     Esc            Quit
 """
-
-import random
 
 import pygame
 
@@ -33,11 +31,11 @@ BEAT = 60.0 / BPM
 BARS = 40
 SONG_BEATS = BARS * 4
 SONG_END = SONG_BEATS * BEAT + 1.0
-FALL_SPEED = 430.0          # pixels per second
-NOTE_DENSITY = 0.5          # fraction of each bar's notes kept (1.0 = all)
+FALL_SPEED = 320.0          # pixels per second
 
-PERFECT_WINDOW = 0.045      # seconds
-GOOD_WINDOW = 0.090
+PERFECT_WINDOW = 0.100      # seconds
+GOOD_WINDOW = 0.180
+GOOD_CREDIT = 0.75
 
 # Game states
 TITLE = 0
@@ -63,30 +61,16 @@ BG_TOP = (8, 8, 22)
 BG_BOTTOM = (26, 12, 44)
 
 # ---------------------------------------------------------------------------
-# Bar patterns. Each bar is 4 beats; offsets are beats from the bar start.
-# A lane can be an int or a tuple of lanes for chords.
+# Four-bar phrases, one tap on beats 1 and 3. Start on the middle
+# keys, then introduce the outer keys in pairs before moving across.
 # ---------------------------------------------------------------------------
-BAR_PATTERNS = [
-    {"min_bar": 2, "notes": [(0, 0), (1, 1), (2, 2), (3, 3)]},
-    {"min_bar": 2, "notes": [(0, 3), (1, 2), (2, 1), (3, 0)]},
-    {"min_bar": 2, "notes": [(0, 1), (1, 3), (2, 0), (3, 2)]},
-    {"min_bar": 2, "notes": [(0, 2), (1, 0), (2, 3), (3, 1)]},
-    {"min_bar": 6, "notes": [(0, 0), (0.5, 1), (1, 2), (1.5, 3),
-                             (2, 2), (2.5, 1), (3, 0), (3.5, 1)]},
-    {"min_bar": 6, "notes": [(0, 3), (0.5, 2), (1, 1), (1.5, 0),
-                             (2, 1), (2.5, 2), (3, 3), (3.5, 2)]},
-    {"min_bar": 8, "notes": [(0, 0), (0.5, 1), (1, 0), (1.5, 1),
-                             (2, 2), (2.5, 3), (3, 2), (3.5, 3)]},
-    {"min_bar": 10, "notes": [(0, (0, 3)), (1, 1), (2, (1, 2)), (3, 0)]},
-    {"min_bar": 12, "notes": [(0, 0), (0.5, 0), (1, 2), (1.5, 2),
-                              (2, 1), (2.5, 1), (3, 3), (3.5, 3)]},
-    {"min_bar": 14, "notes": [(0, (1, 2)), (0.5, 0), (1, 3), (1.5, 1),
-                              (2, 2), (2.5, 0), (3, 3), (3.5, 1)]},
-    {"min_bar": 16, "notes": [(0, 0), (0.5, 3), (1, 1), (1.5, 2),
-                              (2, 0), (2.5, 3), (3, 1), (3.5, 2)]},
-    {"min_bar": 20, "notes": [(0, (0, 2)), (1, 3), (1.5, 1),
-                              (2, (1, 3)), (3, 0)]},
-]
+INTRO_PHRASE = (1, 1, 2, 2, 1, 2, 1, 2)
+PHRASES = (
+    (0, 0, 1, 1, 2, 2, 3, 3),
+    (3, 2, 1, 0, 0, 1, 2, 3),
+    (3, 2, 3, 2, 1, 0, 1, 0),
+    (0, 1, 2, 3, 3, 2, 1, 0),
+)
 
 
 class Note:
@@ -104,24 +88,12 @@ def lane_center(lane):
 
 
 def build_chart():
-    """Procedurally lay out all notes for one playthrough."""
+    """Leave two bars for the count-in and repeat the same route on retries."""
     notes = []
-    for bar in range(BARS):
-        if bar < 2:            # two intro bars
-            continue
-        start = bar * 4
-        eligible = [p for p in BAR_PATTERNS if bar >= p["min_bar"]]
-        pattern = random.choice(eligible)
-        bar_notes = []
-        for offset, lane in pattern["notes"]:
-            lanes = lane if isinstance(lane, tuple) else (lane,)
-            for ln in lanes:
-                bar_notes.append(Note(start + offset, ln))
-        keep = max(1, round(len(bar_notes) * NOTE_DENSITY))
-        if keep < len(bar_notes):
-            bar_notes = random.sample(bar_notes, keep)
-        notes.extend(bar_notes)
-    notes.sort(key=lambda n: n.time)
+    for i, beat in enumerate(range(8, SONG_BEATS, 2)):
+        phrase, step = divmod(i, len(INTRO_PHRASE))
+        lanes = INTRO_PHRASE if phrase == 0 else PHRASES[(phrase - 1) % len(PHRASES)]
+        notes.append(Note(beat, lanes[step]))
     return notes
 
 
@@ -327,7 +299,7 @@ class Game:
         judged = self.perfects + self.goods + self.misses
         if judged == 0:
             return 100.0
-        return (self.perfects + self.goods * 0.5) * 100.0 / judged
+        return (self.perfects + self.goods * GOOD_CREDIT) * 100.0 / judged
 
     def rank(self):
         acc = self.accuracy()
@@ -377,7 +349,7 @@ class Game:
             color = (165, 245, 255)
         else:
             self.goods += 1
-            points = 500
+            points = int(1000 * GOOD_CREDIT)
             text = "GOOD"
             color = (255, 215, 120)
 
