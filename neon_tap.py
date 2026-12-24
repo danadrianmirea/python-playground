@@ -16,7 +16,6 @@ Controls:
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from random import shuffle
 
 import pygame
 
@@ -80,13 +79,7 @@ class Song:
 
 def load_songs():
     catalog = json.loads((ASSETS / "neon_charts.json").read_text(encoding="utf-8"))
-    songs = [Song(**entry) for entry in catalog]
-    # Shuffle once per launch, spacing related tracks around the wrap point too.
-    for _ in range(100):
-        shuffle(songs)
-        if all(song.genre != songs[i - 1].genre for i, song in enumerate(songs)):
-            break
-    return tuple(songs)
+    return tuple(Song(**entry) for entry in catalog)
 
 
 SONGS = load_songs()
@@ -361,7 +354,6 @@ class Game:
         self.menus = {TITLE: self.menu, LEVEL_SELECT: self.level_menu}
         self.pause_menu = ButtonMenu(("RESUME", "EXIT TO MAIN MENU"), "RESUME",
                                      WINDOW_W // 2 - 170, 320, 340)
-        self.state = TITLE
         self.notes = []
         self.song_start = pygame.time.get_ticks()
         self.paused_ms = 0
@@ -381,6 +373,15 @@ class Game:
         self.popups = []
         self.miss_flash = 0.0
         self.music_channel = None
+        self.show_title()
+
+    def show_title(self):
+        self.state = TITLE
+        self.menu.selected = 0
+        if pygame.mixer.get_init():
+            pygame.mixer.music.load(str(ASSETS / SONGS[0].filename))
+            pygame.mixer.music.set_volume(0.38)
+            pygame.mixer.music.play(loops=-1, fade_ms=300)
 
     # -- setup --------------------------------------------------------------
     def make_background(self):
@@ -593,6 +594,9 @@ class Game:
 
     # -- drawing ------------------------------------------------------------
     def select_level(self):
+        if self.state == TITLE and pygame.mixer.get_init():
+            pygame.mixer.music.stop()
+            pygame.mixer.music.unload()
         self.state = LEVEL_SELECT
         self.level_menu.focus = 0
         self.level_menu.refresh()
@@ -789,7 +793,7 @@ class Game:
                         self.select_level()
                     elif action == "BACK":
                         self.level_menu.stop()
-                        self.state = TITLE
+                        self.show_title()
                     elif action == "PLAY":
                         self.level_menu.stop()
                         self.song = self.level_menu.song
@@ -807,8 +811,7 @@ class Game:
                         if self.music_channel is not None:
                             self.music_channel.stop()
                             self.music_channel = None
-                        self.menu.selected = 0
-                        self.state = TITLE
+                        self.show_title()
                 elif event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_ESCAPE:
                         if self.state == PLAYING:
