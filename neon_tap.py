@@ -11,7 +11,7 @@ Controls:
     1 2 3 4        Hit lanes 1-4
     Space / Enter  Select / retry
     Arrows / WASD  Navigate menu
-    Esc            Quit
+    Esc            Pause / resume during play, quit on title or results
 """
 
 from pathlib import Path
@@ -183,29 +183,18 @@ def build_audio():
 # ---------------------------------------------------------------------------
 # Game
 # ---------------------------------------------------------------------------
-class TitleMenu:
-    options = ("NEW GAME", "EXIT")
-
-    def __init__(self):
-        image = pygame.image.load(Path(__file__).with_name("assets") / "neon_tap_title.png")
-        self.poster = pygame.transform.smoothscale(image.convert(), (WINDOW_W, WINDOW_H))
+class ButtonMenu:
+    def __init__(self, options, escape_action, x, y, width):
+        self.options = options
+        self.escape_action = escape_action
         self.selected = 0
-        self.buttons = [pygame.Rect(54, 350 + i * 70, 260, 56) for i in range(len(self.options))]
+        self.buttons = [pygame.Rect(x, y + i * 70, width, 56) for i in range(len(options))]
         self.font = pygame.font.Font(None, 36)
-        title = pygame.font.Font(None, 116)
-        title.set_italic(True)
-        for word, color, y in (("NEON", WHITE, 156), ("TAP", (65, 245, 255), 232)):
-            shadow = title.render(word, True, (245, 19, 151))
-            self.poster.blit(shadow, shadow.get_rect(center=(181, y + 5)))
-            label = title.render(word, True, color)
-            self.poster.blit(label, label.get_rect(center=(184, y)))
-        hint = pygame.font.Font(None, 23).render("Tap  1  2  3  4  on the line", True, WHITE)
-        self.poster.blit(hint, hint.get_rect(center=(184, 526)))
 
     def handle_event(self, event):
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
-                return "EXIT"
+                return self.escape_action
             if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
                 return self.options[self.selected]
             if event.key in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT,
@@ -219,7 +208,6 @@ class TitleMenu:
                         return self.options[i]
 
     def draw(self, screen):
-        screen.blit(self.poster, (0, 0))
         ink = (13, 4, 48)
         cyan = (65, 245, 255)
         for i, button in enumerate(self.buttons):
@@ -228,6 +216,26 @@ class TitleMenu:
             pygame.draw.rect(screen, cyan if active else WHITE, button, 2, border_radius=5)
             label = self.font.render(self.options[i], True, ink if active else WHITE)
             screen.blit(label, label.get_rect(center=button.center))
+
+
+class TitleMenu(ButtonMenu):
+    def __init__(self):
+        super().__init__(("NEW GAME", "EXIT"), "EXIT", 54, 350, 260)
+        image = pygame.image.load(Path(__file__).with_name("assets") / "neon_tap_title.png")
+        self.poster = pygame.transform.smoothscale(image.convert(), (WINDOW_W, WINDOW_H))
+        title = pygame.font.Font(None, 116)
+        title.set_italic(True)
+        for word, color, y in (("NEON", WHITE, 156), ("TAP", (65, 245, 255), 232)):
+            shadow = title.render(word, True, (245, 19, 151))
+            self.poster.blit(shadow, shadow.get_rect(center=(181, y + 5)))
+            label = title.render(word, True, color)
+            self.poster.blit(label, label.get_rect(center=(184, y)))
+        hint = pygame.font.Font(None, 23).render("Tap  1  2  3  4  on the line", True, WHITE)
+        self.poster.blit(hint, hint.get_rect(center=(184, 526)))
+
+    def draw(self, screen):
+        screen.blit(self.poster, (0, 0))
+        super().draw(screen)
 
 
 class Game:
@@ -258,6 +266,8 @@ class Game:
         self.background = self.make_background()
 
         self.menu = TitleMenu()
+        self.pause_menu = ButtonMenu(("RESUME", "EXIT TO MAIN MENU"), "RESUME",
+                                     WINDOW_W // 2 - 170, 320, 340)
         self.state = TITLE
         self.notes = []
         self.song_start = pygame.time.get_ticks()
@@ -327,7 +337,9 @@ class Game:
     def current_time(self):
         return (pygame.time.get_ticks() - self.song_start - self.paused_ms) / 1000.0
 
-    def pause(self):
+    def pause(self, *, automatic=False):
+        self.auto_paused = automatic
+        self.pause_menu.selected = 0
         self.state = PAUSED
         self.pause_started = pygame.time.get_ticks()
         self.lane_pressed = [False] * LANE_COUNT
@@ -607,9 +619,11 @@ class Game:
         overlay = pygame.Surface((WINDOW_W, WINDOW_H), pygame.SRCALPHA)
         overlay.fill((5, 4, 14, 165))
         self.screen.blit(overlay, (0, 0))
-        self.center_text("PAUSED", self.font_big, CYAN, WINDOW_W // 2, WINDOW_H // 2 - 20)
-        self.center_text("return to the window to resume", self.font_small, GRAY,
-                         WINDOW_W // 2, WINDOW_H // 2 + 30)
+        self.center_text("PAUSED", self.font_big, CYAN, WINDOW_W // 2, 255)
+        if self.auto_paused:
+            self.center_text("Return to the window to resume", self.font, WHITE, WINDOW_W // 2, 350)
+        else:
+            self.pause_menu.draw(self.screen)
 
     def blit_text(self, text, font, color, x, y):
         self.screen.blit(font.render(text, True, color), (x, y))
@@ -632,23 +646,35 @@ class Game:
                         self.start_game()
                     elif action == "EXIT":
                         running = False
+                elif self.state == PAUSED:
+                    if self.auto_paused:
+                        if event.type == pygame.WINDOWFOCUSGAINED:
+                            self.unpause()
+                        continue
+                    action = self.pause_menu.handle_event(event)
+                    if action == "RESUME":
+                        self.unpause()
+                    elif action == "EXIT TO MAIN MENU":
+                        if self.music_channel is not None:
+                            self.music_channel.stop()
+                            self.music_channel = None
+                        self.menu.selected = 0
+                        self.state = TITLE
                 elif event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_ESCAPE:
-                        running = False
+                        if self.state == PLAYING:
+                            self.pause()
+                        else:
+                            running = False
                     elif event.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER):
                         if self.state == RESULTS:
                             self.start_game()
                     elif event.key in LANE_KEYS and self.state == PLAYING:
                         self.press_lane(LANE_KEYS[event.key])
-                elif event.type == pygame.KEYUP:
-                    if event.key in LANE_KEYS:
-                        self.lane_pressed[LANE_KEYS[event.key]] = False
-                elif event.type == pygame.WINDOWFOCUSLOST:
-                    if self.state == PLAYING:
-                        self.pause()
-                elif event.type == pygame.WINDOWFOCUSGAINED:
-                    if self.state == PAUSED:
-                        self.unpause()
+                elif event.type == pygame.KEYUP and event.key in LANE_KEYS:
+                    self.lane_pressed[LANE_KEYS[event.key]] = False
+                elif event.type == pygame.WINDOWFOCUSLOST and self.state == PLAYING:
+                    self.pause(automatic=True)
             self.update(dt)
             self.draw()
         pygame.quit()
