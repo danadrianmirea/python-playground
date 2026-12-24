@@ -8,7 +8,9 @@ the end of the song. The soundtrack and splash art live in assets/.
 
 Controls:
     1 2 3 4        Hit lanes 1-4, holding long notes through the tail
-    Space / Enter  Select / retry
+    Space / Enter  Select in menus
+    R / Enter      Replay from results
+    Space          Next level from results
     Arrows / WASD  Navigate menu
     Esc            Pause / resume during play, back in menus and results, quit on title
 """
@@ -65,6 +67,9 @@ BG_BOTTOM = (26, 12, 44)
 # Charts use milliseconds from the decoded audio, including any lead-in.
 # Each difficulty stores (attack, lane, release), with release == attack for taps.
 ASSETS = Path(__file__).with_name("assets")
+DEFAULT_PLAYS = 2
+PLAY_COUNTS = (1, 2, 3)
+PLAYS_FILE = Path.home() / ".config" / "neon_tap" / "plays.txt"
 DIFFICULTIES = ("EASY", "MEDIUM", "HARD")
 
 
@@ -75,6 +80,14 @@ class Song:
     genre: str
     duration: float
     charts: list
+
+
+def load_plays():
+    try:
+        plays = int(PLAYS_FILE.read_text())
+    except (OSError, ValueError):
+        return DEFAULT_PLAYS
+    return plays if plays in PLAY_COUNTS else DEFAULT_PLAYS
 
 
 def load_songs():
@@ -100,8 +113,14 @@ def lane_center(lane):
     return LANES_X + lane * LANE_W + LANE_W // 2
 
 
-def build_chart(song=SONGS[0], difficulty=0):
-    return [Note(*event) for event in song.charts[difficulty]]
+def build_chart(song=SONGS[0], difficulty=0, plays=DEFAULT_PLAYS):
+    # Each pass needs independent note states, including hold releases.
+    notes = []
+    for play in range(plays):
+        offset = round(play * song.duration * 1000)
+        for attack, lane, release in song.charts[difficulty]:
+            notes.append(Note(attack + offset, lane, release + offset))
+    return notes
 
 
 def load_hit_sound():
@@ -117,7 +136,7 @@ def load_hit_sound():
     n = int(0.045 * sr)
     t = np.arange(n) / sr
     tick = np.sin(2 * np.pi * 1250 * t) * np.exp(-t * 90)
-    return make_sound(tick, 0.5)
+    return make_sound(tick, 0.2)
 
 
 # ---------------------------------------------------------------------------
@@ -194,10 +213,11 @@ class LevelMenu:
 
     def __init__(self):
         self.song_index = self.difficulty = self.focus = 0
+        self.plays = load_plays()
         self.field = pygame.Rect(100, 159, 536, 400)
-        self.rows = [pygame.Rect(716, y, 464, 88) for y in (159, 265)]
-        self.play = pygame.Rect(716, 425, 464, 66)
-        self.back = pygame.Rect(716, 507, 464, 52)
+        self.rows = [pygame.Rect(716, y, 464, 74) for y in (159, 245, 331)]
+        self.play = pygame.Rect(716, 477, 464, 56)
+        self.back = pygame.Rect(716, 545, 464, 40)
         self.heading = pygame.font.Font(None, 76)
         self.heading.set_italic(True)
         self.value = pygame.font.Font(None, 40)
@@ -210,7 +230,7 @@ class LevelMenu:
         return SONGS[self.song_index]
 
     def refresh(self, restart=True):
-        self.notes = build_chart(self.song, self.difficulty)
+        self.notes = build_chart(self.song, self.difficulty, self.plays)
         self.holds = sum(n.end_time > n.time for n in self.notes)
         if restart:
             self.stop()
@@ -242,6 +262,15 @@ class LevelMenu:
         elif self.focus == 1:
             self.difficulty = (self.difficulty + step) % len(DIFFICULTIES)
             self.refresh(restart=False)
+        elif self.focus == 2:
+            index = (PLAY_COUNTS.index(self.plays) + step) % len(PLAY_COUNTS)
+            self.plays = PLAY_COUNTS[index]
+            self.refresh(restart=False)
+            try:
+                PLAYS_FILE.parent.mkdir(parents=True, exist_ok=True)
+                PLAYS_FILE.write_text(str(self.plays))
+            except OSError:
+                pass  # Keep the session setting on read-only systems.
 
     def handle_event(self, event):
         if event.type == pygame.KEYDOWN:
@@ -249,9 +278,9 @@ class LevelMenu:
             if key == pygame.K_ESCAPE:
                 return "BACK"
             if key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
-                return "BACK" if self.focus == 3 else "PLAY"
+                return "BACK" if self.focus == len(self.rows) + 1 else "PLAY"
             if key in (pygame.K_UP, pygame.K_w, pygame.K_DOWN, pygame.K_s):
-                self.focus = (self.focus + (-1 if key in (pygame.K_UP, pygame.K_w) else 1)) % 4
+                self.focus = (self.focus + (-1 if key in (pygame.K_UP, pygame.K_w) else 1)) % (len(self.rows) + 2)
             elif key in (pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d):
                 self.adjust(-1 if key in (pygame.K_LEFT, pygame.K_a) else 1)
             elif len(SONGS) > 10 and key in (pygame.K_PAGEUP, pygame.K_PAGEDOWN):
@@ -265,8 +294,8 @@ class LevelMenu:
                     continue
                 self.focus = i
                 if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                    if i >= 2:
-                        return "PLAY" if i == 2 else "BACK"
+                    if i >= len(self.rows):
+                        return "PLAY" if rect is self.play else "BACK"
                     self.adjust(-1 if event.pos[0] < rect.centerx else 1)
 
     def draw_preview(self, screen):
@@ -284,7 +313,9 @@ class LevelMenu:
             screen.blit(key, key.get_rect(center=(x + lane_width // 2, line + 26)))
         pygame.draw.line(screen, CYAN, (field.left, line), (field.right - 1, line), 2)
         for note in self.notes:
-            if note.end_time < now - 0.08 or note.time > now + 2:
+            if note.time > now + 2:
+                break
+            if note.end_time < now - 0.08:
                 continue
             x = field.left + note.lane * lane_width + lane_width // 2
             y = min(line, round(line - (note.time - now) * 195))
@@ -306,14 +337,14 @@ class LevelMenu:
         label("SELECT LEVEL", self.heading, WHITE, WINDOW_W // 2, 72)
         label(f"LIVE PREVIEW   /   {self.song.genre.upper()}", self.small, CYAN, self.field.centerx, 135)
         self.draw_preview(screen)
-        values = (self.song.title, DIFFICULTIES[self.difficulty])
-        captions = (f"SONG   {self.song_index + 1} / {len(SONGS)}", "DIFFICULTY")
+        values = (self.song.title, DIFFICULTIES[self.difficulty], {1: "ONCE", 2: "TWICE", 3: "3 TIMES"}[self.plays])
+        captions = (f"SONG   {self.song_index + 1} / {len(SONGS)}", "DIFFICULTY", "PLAY TRACK")
         for i, rect in enumerate([*self.rows, self.play, self.back]):
-            pygame.draw.rect(screen, CYAN if i == 2 else (33, 26, 62), rect, border_radius=8)
+            pygame.draw.rect(screen, CYAN if rect is self.play else (33, 26, 62), rect, border_radius=8)
             if self.focus == i:
-                pygame.draw.rect(screen, WHITE if i == 2 else CYAN, rect, 3, border_radius=8)
+                pygame.draw.rect(screen, WHITE if rect is self.play else CYAN, rect, 3, border_radius=8)
             x, y = rect.center
-            if i < 2:
+            if i < len(self.rows):
                 label(captions[i], self.small, CYAN, x, y - 17)
                 label(values[i], self.value, WHITE, x, y + 13)
                 for side in (-1, 1):
@@ -321,8 +352,10 @@ class LevelMenu:
                     pygame.draw.lines(screen, CYAN, False,
                                       [(edge, y - 9), (edge + side * 9, y), (edge, y + 9)], 3)
             else:
-                label("PLAY" if i == 2 else "BACK", self.value, BG_TOP if i == 2 else WHITE, x, y)
-        label(f"{len(self.notes)} NOTES   /   {self.holds} HOLDS", self.small, WHITE, self.play.centerx, 389)
+                label("PLAY" if rect is self.play else "BACK", self.value, BG_TOP if rect is self.play else WHITE, x, y)
+        label(f"{len(self.notes)} NOTES   /   {self.holds} HOLDS", self.small, WHITE, self.play.centerx, 428)
+        minutes, seconds = divmod(round(self.song.duration * self.plays), 60)
+        label(f"TOTAL TIME   {minutes}:{seconds:02d}", self.small, CYAN, self.play.centerx, 453)
         label("W / S   Select      A / D   Change      Enter   Play      Esc   Back",
               self.small, GRAY, WINDOW_W // 2, 632)
         if len(SONGS) > 10:
@@ -409,7 +442,9 @@ class Game:
 
     # -- lifecycle ----------------------------------------------------------
     def start_game(self):
-        self.notes = build_chart(self.song, self.difficulty)
+        self.plays = self.level_menu.plays
+        self.level_duration = self.song.duration * self.plays
+        self.notes = build_chart(self.song, self.difficulty, self.plays)
         if pygame.mixer.get_init():
             path = Path(__file__).with_name("assets") / self.song.filename
             self.music = pygame.mixer.Sound(path)
@@ -437,7 +472,7 @@ class Game:
             try:
                 pygame.mixer.stop()
                 self.music.set_volume(0.55)
-                self.music_channel = self.music.play()
+                self.music_channel = self.music.play(loops=self.plays - 1)
             except pygame.error:
                 self.music_channel = None
 
@@ -600,7 +635,7 @@ class Game:
                 elif self.song_time >= note.end_time:
                     self.hit_note(note)
 
-        if self.song_time >= self.song.duration:
+        if self.song_time >= self.level_duration:
             self.finish_song()
 
     # -- drawing ------------------------------------------------------------
@@ -755,9 +790,10 @@ class Game:
         acc = self.font_hud.render(f"{self.accuracy():.2f}%", True, WHITE)
         self.screen.blit(acc, (WINDOW_W - acc.get_width() - 20, 14))
 
-        self.center_text(f"{self.song.title}   /   {DIFFICULTIES[self.difficulty]}",
+        play = min(self.plays, int(self.song_time / self.song.duration) + 1)
+        self.center_text(f"{self.song.title}   /   {DIFFICULTIES[self.difficulty]}   /   {play} of {self.plays}",
                          self.font_small, CYAN, WINDOW_W // 2, 46)
-        progress = min(1.0, self.song_time / self.song.duration)
+        progress = min(1.0, self.song_time / self.level_duration)
         pygame.draw.rect(self.screen, (24, 52, 70), (0, 60, WINDOW_W, 4))
         pygame.draw.rect(self.screen, (90, 220, 255), (0, 60, int(WINDOW_W * progress), 4))
 
@@ -782,7 +818,7 @@ class Game:
             self.center_text("FULL COMBO!", self.font_mid, (125, 255, 150),
                              WINDOW_W // 2, 485)
 
-        self.center_text("SPACE   Retry      ESC   Select level", self.font, WHITE,
+        self.center_text("R   Replay      SPACE   Next level      ESC   Select level", self.font, WHITE,
                          WINDOW_W // 2, 555)
 
     def draw_paused(self):
@@ -851,8 +887,12 @@ class Game:
                             self.pause()
                         else:
                             self.select_level()
-                    elif event.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER):
-                        if self.state == RESULTS:
+                    elif self.state == RESULTS:
+                        if event.key == pygame.K_SPACE:
+                            self.level_menu.song_index = (SONGS.index(self.song) + 1) % len(SONGS)
+                            self.song = self.level_menu.song
+                            self.start_game()
+                        elif event.key in (pygame.K_r, pygame.K_RETURN, pygame.K_KP_ENTER):
                             self.start_game()
                     elif event.key in LANE_KEYS and self.state == PLAYING:
                         self.press_lane(LANE_KEYS[event.key])
