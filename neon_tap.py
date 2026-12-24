@@ -13,8 +13,10 @@ Controls:
     Esc            Pause / resume during play, back in menus and results, quit on title
 """
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
+from random import shuffle
 
 import pygame
 
@@ -29,10 +31,6 @@ LANES_X = (WINDOW_W - LANE_W * LANE_COUNT) // 2
 JUDGE_Y = 590
 FPS = 60
 
-BPM = 128
-BEAT = 60.0 / BPM
-BEAT_OFFSET = 0.080  # first attack in neon_tap.ogg
-SONG_END = 75.0
 FALL_SPEED = 320.0          # pixels per second
 
 PERFECT_WINDOW = 0.065      # seconds
@@ -65,70 +63,41 @@ BG_TOP = (8, 8, 22)
 BG_BOTTOM = (26, 12, 44)
 
 # ---------------------------------------------------------------------------
-# Four bars per row, eight half-beat slots per bar. Digits are lane keys.
-# Start with steady taps, then introduce pickups and taps under holds.
-CHART = (
-    "........ ........ 2.2.3.2. 3.....4.",
-    "2.3.2.1. 1.....2. 1.2.3.4. 4.3.2..1",
-    "2.3.4.3. 4.....3. 4.3.2.1. 2..34.2.",
-    "1.2.34.. 2.3.4.3. 4.32..1. 2.3.2.1.",
-    "2..32.1. 1...3.2. 1.2.3.4. 3.2..12.",
-    "4.3.2.3. 2.12..3. 1.2.34.. 3.1...2.",
-    "3.2.1.2. 1.3...4. 2.34..3. 4.2...1.",
-    "3.2.1.2. 2.4...3. 1.23..4. 3.1...2.",
-    "4.32..3. 1.3...4. 1.2.34.3 2.3..21.",
-    "2.34..3. 2.1.23.2 3.1..... ........",
-)
-# Start beats of two-beat holds. Other lanes can still be played underneath.
-HOLD_BEATS = {12, 20, 36, 68, 92, 100, 108, 116, 124, 132, 152}
+# Charts use milliseconds from the decoded audio, including any lead-in.
+# Each difficulty stores (attack, lane, release), with release == attack for taps.
+ASSETS = Path(__file__).with_name("assets")
+DIFFICULTIES = ("EASY", "MEDIUM", "HARD")
 
 
 @dataclass(frozen=True)
 class Song:
     title: str
     filename: str
-    offset: float
-    chart: tuple
-    holds: frozenset
+    genre: str
+    duration: float
+    charts: list
 
 
-SONGS = (
-    Song("NEON TAP", "neon_tap.ogg", BEAT_OFFSET, CHART, frozenset(HOLD_BEATS)),
-    Song("MIDNIGHT CIRCUIT", "midnight_circuit.ogg", -0.045, (
-        "........ ........ 1.2.3.4. 3.2..1..",
-        "2.3..43. 2.....1. 4.3..23. 4.2.1.2.",
-        "1.3.2.4. 3.2..12. 3.1...2. 4.3.2.1.",
-        "2.4.3.1. 2..34.2. 1.3...4. 3.21..2.",
-        "4.2.3.1. 2.43..2. 4.2...3. 1.23..4.",
-        "3.1.2.4. 3.2..12. 1.4...3. 2.34..2.",
-        "1.2..34. 2.4.3.1. 4.2...1. 3.21..3.",
-        "4.3..21. 3.1.2.4. 2.4...3. 1.23..4.",
-        "3.1...2. 4.2.1.3. 2.4...1. 3.2..43.",
-        "1.3...4. 2.1.3.4. 3.1...2. 4.2.1...",
-    ), frozenset({20, 40, 56, 72, 88, 104, 120, 128, 136, 144, 152})),
-    Song("SOLAR OVERDRIVE", "solar_overdrive.ogg", 0.035, (
-        "........ ........ 4.3.2.1. 2.....3.",
-        "1.4.2.3. 4.3.2.1. 2.4...3. 1..23.4.",
-        "4.1.3.2. 1.3...4. 2.3.1.4. 3.21..2.",
-        "1.4..32. 4.1...2. 3.2.4.1. 2.34..3.",
-        "2.3.1.4. 3.1...2. 4.1..23. 2.43..1.",
-        "4.1.3.2. 1.4...3. 2..14.3. 4.32..1.",
-        "3.2.4.1. 2.4...3. 1.4.2.3. 4..32.1.",
-        "1.4.3.2. 4.1...2. 3.12..4. 1.43..2.",
-        "2.31..4. 3.1...2. 4..12.3. 1.42..3.",
-        "3.2.4.1. 4.2...1. 2.34..1. 3.1.4...",
-    ), frozenset({12, 24, 36, 52, 68, 84, 100, 116, 132, 148})),
-)
-DIFFICULTIES = ("EASY", "MEDIUM", "HARD")
+def load_songs():
+    catalog = json.loads((ASSETS / "neon_charts.json").read_text(encoding="utf-8"))
+    songs = [Song(**entry) for entry in catalog]
+    # Shuffle once per launch, spacing related tracks around the wrap point too.
+    for _ in range(100):
+        shuffle(songs)
+        if all(song.genre != songs[i - 1].genre for i, song in enumerate(songs)):
+            break
+    return tuple(songs)
+
+
+SONGS = load_songs()
 
 
 class Note:
-    __slots__ = ("beat", "time", "lane", "state", "end_time", "start_delta")
+    __slots__ = ("time", "lane", "state", "end_time", "start_delta")
 
-    def __init__(self, beat, lane, offset=BEAT_OFFSET):
-        self.beat = beat
-        self.time = offset + beat * BEAT
-        self.end_time = self.time
+    def __init__(self, attack_ms, lane, release_ms):
+        self.time = attack_ms / 1000
+        self.end_time = release_ms / 1000
         self.start_delta = 0.0
         self.lane = lane
         self.state = "pending"
@@ -139,56 +108,7 @@ def lane_center(lane):
 
 
 def build_chart(song=SONGS[0], difficulty=0):
-    slots = "".join(song.chart).replace(" ", "")
-    notes = []
-    for index, key in enumerate(slots):
-        if key == ".":
-            continue
-        note = Note(index / 2, int(key) - 1, song.offset)
-        if note.beat in song.holds:
-            note.end_time = note.time + 2 * BEAT
-        notes.append(note)
-
-    # Keep the original rhythm underneath both harder arrangements.
-    # Reserve adjacent slots on each key, including the full length of holds.
-    reserved = [set() for _ in slots]
-    occupied = set()
-
-    def reserve(note):
-        start = int(note.beat * 2)
-        occupied.add(start)
-        end = start + (4 if note.end_time > note.time else 0)
-        for i in range(max(0, start - 1), min(len(slots), end + 2)):
-            reserved[i].add(note.lane)
-
-    for note in notes:
-        reserve(note)
-    last = max(occupied)
-    for tier in range(difficulty):
-        for bar in range(2, last // 8 + 1):
-            # Rotate offbeat accents. Hard also pairs downbeats across hands.
-            accents = (3, 5, 1, 7)
-            first = (bar + 2 * tier) % 4
-            targets = [accents[first]]
-            if bar % 2 or tier:
-                targets.append(accents[(first + 1) % 4])
-            if tier and bar % 2 == 0:
-                targets.append(0)
-            for slot in targets:
-                i = bar * 8 + slot
-                if i > last or (slot and i in occupied):
-                    continue
-                lane = (bar + slot + tier) % 4
-                if slot == 0:
-                    lane = (int(slots[i]) - 1 + 2) % 4
-                for step in range(4):
-                    candidate = (lane + step) % 4
-                    if candidate not in reserved[i]:
-                        extra = Note(i / 2, candidate, song.offset)
-                        notes.append(extra)
-                        reserve(extra)
-                        break
-    return sorted(notes, key=lambda n: n.time)
+    return [Note(*event) for event in song.charts[difficulty]]
 
 
 def load_hit_sound():
@@ -312,7 +232,7 @@ class LevelMenu:
             if not pygame.mixer.music.get_busy():
                 pygame.mixer.music.play(start=self.preview_start, fade_ms=300)
             elapsed = pygame.mixer.music.get_pos() / 1000
-        return self.preview_start + max(0, elapsed) % (SONG_END - self.preview_start)
+        return self.preview_start + max(0, elapsed) % (self.song.duration - self.preview_start)
 
     def adjust(self, step):
         if self.focus == 0:
@@ -381,7 +301,7 @@ class LevelMenu:
 
         screen.fill((10, 6, 28))
         label("SELECT LEVEL", self.heading, WHITE, 450, 72)
-        label("LIVE PREVIEW", self.small, CYAN, 248, 135)
+        label(f"LIVE PREVIEW   /   {self.song.genre.upper()}", self.small, CYAN, 248, 135)
         self.draw_preview(screen)
         values = (self.song.title, DIFFICULTIES[self.difficulty])
         captions = (f"SONG   {self.song_index + 1} / {len(SONGS)}", "DIFFICULTY")
@@ -447,8 +367,7 @@ class Game:
         self.paused_ms = 0
         self.pause_started = 0
         self.song_time = 0.0
-        self.beat = 0.0
-        self.last_beat = -1
+        self.next_pulse = 0
         self.pulse = 0.0
         self.score = 0
         self.combo = 0
@@ -486,8 +405,7 @@ class Game:
         self.song_start = pygame.time.get_ticks()
         self.paused_ms = 0
         self.song_time = 0.0
-        self.beat = 0.0
-        self.last_beat = -1
+        self.next_pulse = 0
         self.pulse = 0.0
         self.score = 0
         self.combo = 0
@@ -650,17 +568,12 @@ class Game:
             popup["life"] -= dt
         self.popups = [p for p in self.popups if p["life"] > 0]
 
-        if self.state == TITLE:
-            self.beat = (pygame.time.get_ticks() / 1000.0) / BEAT
-            return
         if self.state != PLAYING:
             return
 
         self.song_time = self.current_time()
-        self.beat = max(0, self.song_time - self.song.offset) / BEAT
-        beat_now = int(self.beat)
-        if beat_now != self.last_beat:
-            self.last_beat = beat_now
+        while self.next_pulse < len(self.notes) and self.notes[self.next_pulse].time <= self.song_time:
+            self.next_pulse += 1
             self.pulse = 1.0
 
         cutoff = self.song_time - GOOD_WINDOW
@@ -675,7 +588,7 @@ class Game:
                 elif self.song_time >= note.end_time:
                     self.hit_note(note)
 
-        if self.song_time >= SONG_END:
+        if self.song_time >= self.song.duration:
             self.finish_song()
 
     # -- drawing ------------------------------------------------------------
@@ -814,7 +727,7 @@ class Game:
 
         self.center_text(f"{self.song.title}   /   {DIFFICULTIES[self.difficulty]}",
                          self.font_small, CYAN, WINDOW_W // 2, 46)
-        progress = min(1.0, self.song_time / SONG_END)
+        progress = min(1.0, self.song_time / self.song.duration)
         pygame.draw.rect(self.screen, (24, 52, 70), (0, 60, WINDOW_W, 4))
         pygame.draw.rect(self.screen, (90, 220, 255), (0, 60, int(WINDOW_W * progress), 4))
 

@@ -121,6 +121,7 @@ Thumbs.db
 *.nbc
 *.nbi
 *.json
+!/assets/neon_charts.json
 .env
 token.txt
 
