@@ -1,6 +1,7 @@
 """Publish Neon Tap to itch.io with Butler.
 
-Run python3 publish_neon_tap.py to build and publish Windows, web and Linux releases.
+Run python3 publish_neon_tap.py to publish the existing Windows, web and Linux
+builds from dist/neon-tap. Pass --rebuild to build them first.
 On first use, enter the project URL and authorize Butler in your browser.
 After the first push, set the project type to HTML and enable browser play
 on the html5 upload. Review any older manual uploads separately.
@@ -32,7 +33,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--project", help="Override the saved itch.io URL for this run")
     parser.add_argument("--version", help="Optional release label for all channels")
-    parser.add_argument("--existing", action="store_true", help="Publish the current ZIPs without rebuilding")
+    build = parser.add_mutually_exclusive_group()
+    build.add_argument("--rebuild", action="store_true", help="Rebuild the ZIPs before publishing")
+    build.add_argument("--existing", action="store_true", help="Publish the current ZIPs without rebuilding (default)")
     parser.add_argument("--dry-run", action="store_true", help="Inspect existing ZIPs without login, build or upload")
     parser.add_argument("--login", action="store_true", help="Authorize Butler and exit")
     args = parser.parse_args()
@@ -56,16 +59,18 @@ def main():
         print(f"Publishing to {project}", flush=True)
         if not os.getenv("BUTLER_API_KEY") and not (Path.home() / ".config/itch/butler_creds").is_file():
             subprocess.run([butler, "login"], check=True)
-        if not args.existing:
+        if args.rebuild:
             release.main()
 
     # Check every archive before changing any channel.
     commands = []
     for channel, (platform, required) in CHANNELS.items():
         archive = release.DIST / f"NeonTap-{platform}.zip"
-        if channel == "linux" and sys.platform != "linux" and not args.existing and not args.dry_run:
+        if channel == "linux" and sys.platform != "linux" and args.rebuild and not args.dry_run:
             print("Skipping Linux on this host. Use --existing with a Linux-built archive.")
             continue
+        if not archive.is_file():
+            raise SystemExit(f"Missing release archive: {archive}. Run with --rebuild first.")
         with ZipFile(archive) as package:
             if sorted(required) != sorted(package.namelist()) or package.testzip():
                 raise SystemExit(f"Incomplete or corrupt release: {archive}")

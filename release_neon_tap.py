@@ -114,8 +114,9 @@ asyncio.run(main())
     start = html.index("    if platform.window.location.host.find('.itch.zone')")
     end = html.index("    # preloader will change", start)
     html = html[:start] + '''    import tarfile
+    # itch.io can serve the archive uncompressed, so let tarfile detect gzip.
     async with platform.fopen("neon-tap.data", "rb") as archive:
-        with tarfile.open(fileobj=archive, mode="r:gz") as payload:
+        with tarfile.open(fileobj=archive, mode="r:*") as payload:
             payload.extractall(path=appdir.as_posix(), filter="tar")
 
 ''' + html[end:]
