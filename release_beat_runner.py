@@ -21,7 +21,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
-from game_release_tools import TOOLS, build_env, desktop_runner
+from game_release_tools import TOOLS, build_env, desktop_runner, web_startup
 
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist" / "beat-runner"
@@ -100,21 +100,21 @@ from pathlib import Path
 from beat_runner_game.game import Game
 
 async def main():
-    platform.window.beatLoading("Loading fonts and music...")
+    platform.window.gameLoading("Loading fonts and music...")
     try:
         assets = Path(__file__).resolve().parent / "assets" / "beat_runner"
         assets.mkdir(parents=True,exist_ok=True)
         async with platform.fopen("startup.data", "rb") as stream:
             with tarfile.open(fileobj=stream, mode="r:") as music:
                 music.extractall(path=assets, filter="data")
-        platform.window.beatLoading("Preparing the menu...")
+        platform.window.gameLoading("Preparing the menu...")
         game = Game()
         game.draw()
         game.present()
     except Exception:
-        platform.window.beatFailed()
+        platform.window.gameFailed()
         raise
-    platform.window.beatReady()
+    platform.window.gameReady()
     await game.loop()
 
 asyncio.run(main())
@@ -166,19 +166,25 @@ asyncio.run(main())
     start = html.index("    if platform.window.location.host.find('.itch.zone')")
     end = html.index("    # preloader will change", start)
     html = html[:start] + """    import tarfile
-    platform.window.beatLoading("Loading game files...")
+    platform.window.gameLoading("Loading game files...")
     # itch.io can serve the archive uncompressed, so let tarfile detect gzip.
     try:
         async with platform.fopen("beat-runner.data", "rb") as archive:
             with tarfile.open(fileobj=archive, mode="r:*") as payload:
                 payload.extractall(path=appdir.as_posix(), filter="tar")
     except Exception:
-        platform.window.beatFailed()
+        platform.window.gameFailed()
         raise
-    platform.window.beatLoading("Starting Pygame...")
+    platform.window.gameLoading("Starting Pygame...")
 
 """ + html[end:]
-    startup = (ROOT / "beat_runner_startup.html").read_text(encoding="utf-8")
+    startup = web_startup("Beat Runner", """
+    // Hardware hints are optional. A failed start also gets a lighter retry.
+    window.beatLowPower = navigator.hardwareConcurrency <= 4 || navigator.deviceMemory <= 4
+    try {
+        if (sessionStorage.getItem(key)) window.beatLowPower = true
+    } catch {}
+""")
     # Start drawing immediately, even when the browser suspends audio.
     gate = html.index("    if not platform.window.MM.UME:")
     resume = html.index("    # start async top level machinery", gate)

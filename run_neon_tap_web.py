@@ -26,8 +26,6 @@ def main():
         url = f"http://127.0.0.1:{server.server_port}/"
         print(f"Neon Tap at {url}  (Ctrl+C to stop)", flush=True)
         try:
-            if not args.no_browser:
-                webbrowser.open_new_tab(url)
             server.serve_forever()
         except KeyboardInterrupt:
             print("Preview stopped.")

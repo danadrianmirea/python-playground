@@ -8,6 +8,7 @@ Install pygame-ce==2.5.8 pyinstaller==6.16.0 pygbag==0.9.3 with pip.
 For Windows builds on Linux, install Wine and Windows Python 3.12 with
 pygame-ce and PyInstaller in .venv/game-release/windows/ or set WINE_PYTHON
 to the interpreter path. Native Windows builds omit Linux.
+Web builds require FFmpeg with libvorbis on PATH to encode song previews.
 Web uses pygbag's hosted Emscripten runtime and requires internet access.
 """
 import argparse
@@ -16,28 +17,28 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tarfile
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
 
-from game_release_tools import TOOLS, build_env, desktop_runner
+from game_release_tools import TOOLS, build_env, desktop_runner, web_startup
 
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist" / "neon-tap"
+CATALOG = json.loads((ROOT / "assets/neon_charts.json").read_text(encoding="utf-8"))
+WEB_TRACKS = {entry["filename"] for entry in CATALOG[1:]}
 CHANNELS = {
     "windows": ("Windows", {"NeonTap.exe"}),
     "linux": ("Linux", {"NeonTap"}),
-    "html5": ("Web", {"index.html", "favicon.png", "neon-tap.data", "songs.data"}),
+    "html5": ("Web", {"index.html", "favicon.png", "neon-tap.data"} | WEB_TRACKS),
 }
 
 
 def stage_game(stage):
     shutil.copyfile(ROOT / "neon_tap.py", stage / "neon_tap.py")
     assets = ROOT / "assets"
-    songs = json.loads((assets / "neon_charts.json").read_text(encoding="utf-8"))
     (stage / "assets").mkdir()
     for name in ["neon_charts.json", "neon_tap_title.png", "neon_tap_hit.ogg",
-                 *(s["filename"] for s in songs)]:
+                 *(s["filename"] for s in CATALOG)]:
         shutil.copyfile(assets / name, stage / "assets" / name)
 
 
@@ -58,37 +59,50 @@ def desktop(stage, target):
 
 def web(stage):
     app = stage / "neon-tap"
-    # Load the large soundtrack after pygame's WASM extensions have initialized.
+    # Keep title music locally available. Other tracks load on selection.
     assets = app / "assets"
     assets.mkdir(parents=True)
-    with tarfile.open(stage / "songs.data", "w") as music:
-        for file in (stage / "assets").iterdir():
-            if file.suffix == ".ogg" and file.name != "neon_tap_hit.ogg":
-                music.add(file, arcname=file.name)
-            else:
-                shutil.copyfile(file, assets / file.name)
+    for file in (stage / "assets").iterdir():
+        if file.name not in WEB_TRACKS:
+            shutil.copyfile(file, assets / file.name)
+    # Every preview must work before the full track has arrived. The title
+    # track is already bundled. Keep the offset in sync with LevelMenu.
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise SystemExit("Install FFmpeg with libvorbis to build Neon Tap web previews.")
+    previews = assets / "previews"
+    previews.mkdir()
+    for name in sorted(WEB_TRACKS):
+        subprocess.run([
+            ffmpeg, "-nostdin", "-v", "error", "-ss", "15",
+            "-i", stage / "assets" / name, "-t", "10",
+            "-ac", "1", "-ar", "32000", "-c:a", "libvorbis", "-q:a", "1",
+            previews / name,
+        ], check=True)
     shutil.copyfile(stage / "neon_tap.py", app / "neon_tap.py")
     (app / "main.py").write_text("""import asyncio
 import platform
-import tarfile
 import pygame
 import neon_tap
 
 async def main():
-    platform.window.infobox.style.display = "block"
-    platform.window.infobox.innerText = "Loading Neon Tap soundtrack..."
-    async with platform.fopen("songs.data", "rb") as stream:
-        with tarfile.open(fileobj=stream, mode="r:") as music:
-            music.extractall(path=neon_tap.ASSETS, filter="data")
-    platform.window.infobox.style.display = "none"
-    await neon_tap.main()
+    platform.window.gameLoading("Preparing the title screen...")
+    try:
+        game = neon_tap.Game()
+        game.draw()
+    except Exception:
+        platform.window.gameFailed()
+        raise
+    platform.window.gameReady()
+    await game.run()
 
 asyncio.run(main())
 """, encoding="utf-8")
     subprocess.run([sys.executable, "-m", "pygbag", "--build", "--no_opt",
                     "--title", "Neon Tap", app.name], cwd=stage, env=build_env(web=True), check=True)
     output = app / "build/web"
-    shutil.move(stage / "songs.data", output / "songs.data")
+    for name in WEB_TRACKS:
+        shutil.copyfile(stage / "assets" / name, output / name)
     page = output / "index.html"
     html = page.read_text(encoding="utf-8")
     # Use one payload locally and on itch. A .data suffix prevents HTTP
@@ -97,10 +111,15 @@ asyncio.run(main())
     start = html.index("    if platform.window.location.host.find('.itch.zone')")
     end = html.index("    # preloader will change", start)
     html = html[:start] + '''    import tarfile
-    # itch.io can serve the archive uncompressed, so let tarfile detect gzip.
-    async with platform.fopen("neon-tap.data", "rb") as archive:
-        with tarfile.open(fileobj=archive, mode="r:*") as payload:
-            payload.extractall(path=appdir.as_posix(), filter="tar")
+    platform.window.gameLoading("Loading game files...")
+    try:
+        async with platform.fopen("neon-tap.data", "rb") as archive:
+            with tarfile.open(fileobj=archive, mode="r:*") as payload:
+                payload.extractall(path=appdir.as_posix(), filter="tar")
+    except Exception:
+        platform.window.gameFailed()
+        raise
+    platform.window.gameLoading("Starting Pygame...")
 
 ''' + html[end:]
     # Start drawing immediately, even when the browser suspends audio.
@@ -108,6 +127,10 @@ asyncio.run(main())
     resume = html.index("    # start async top level machinery", gate)
     html = html[:gate] + html[resume:]
     for old, new in (
+        ('<meta charset="UTF-8">', ''),
+        ('<html lang="en-us">', '<html lang="en-us"><meta charset="UTF-8">'),
+        ("<body>", "<body>\n" + web_startup("Neon Tap")),
+        ('data-os="vtx,snd,gui"', 'data-os="stdout,snd,gui"'),
         ("ume_block : 1", "ume_block : 0"),
         ("Loading Neon Tap from neon-tap.apk", "Loading Neon Tap from neon-tap.data"),
         ("user_canvas_managed : 0", "user_canvas_managed : 1"),
@@ -139,7 +162,10 @@ def main(targets=None):
             stage_game(stage)
             files = web(stage) if target == "Web" else desktop(stage, target)
             archive = stage / f"NeonTap-{target}.zip"
-            with ZipFile(archive, "w", ZIP_DEFLATED) as package:
+            # The web payload is already gzip, Vorbis and PNG. Avoid a
+            # second decompression pass when extracting the release.
+            compression = ZIP_STORED if target == "Web" else ZIP_DEFLATED
+            with ZipFile(archive, "w", compression) as package:
                 for file in files:
                     package.write(file, file.name)
             with ZipFile(archive) as package:

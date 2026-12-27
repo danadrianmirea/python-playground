@@ -28,6 +28,9 @@ import pygame
 # Layout / timing
 # ---------------------------------------------------------------------------
 WEB = sys.platform == "emscripten"
+if WEB:
+    import platform
+
 WINDOW_W = 1280
 WINDOW_H = 720
 LANE_COUNT = 4
@@ -247,6 +250,11 @@ class LevelMenu:
         self.heading.set_italic(True)
         self.value = pygame.font.Font(None, 40)
         self.small = pygame.font.Font(None, 27)
+        self.pending_play = False
+        self.downloads = {}
+        self.clip = False
+        self.preview_offset = self.preview_start
+        self.failed_track = None
         self.preview_at = 0
         self.streaming = False
 
@@ -258,9 +266,11 @@ class LevelMenu:
         self.notes = build_chart(self.song, self.difficulty, self.plays)
         self.holds = sum(n.end_time > n.time for n in self.notes)
         if restart:
+            self.pending_play = False
+            self.failed_track = None
             self.stop()
-            # Skip loading intermediate tracks while browsing quickly.
-            self.preview_at = pygame.time.get_ticks() + 220
+            # Web previews are local. Debounce only the full song download.
+            self.preview_at = pygame.time.get_ticks() + (0 if WEB else 220)
 
     def stop(self):
         if self.streaming:
@@ -268,16 +278,62 @@ class LevelMenu:
             pygame.mixer.music.unload()
             self.streaming = False
 
+    async def fetch_track(self, path):
+        # pygbag 0.9.3's fopen can open descriptor 0 after a failed HTTP
+        # request. Only open a named file after the browser finishes writing.
+        partial = path.with_suffix(".part")
+        try:
+            transfer = platform.window.cross_file(path.name, str(partial))
+            await asyncio.wait_for(platform.jsiter(transfer), timeout=45)
+            with partial.open("rb") as stream:
+                if stream.read(4) != b"OggS":
+                    raise ValueError("Invalid audio file")
+            partial.replace(path)
+        except Exception as exc:
+            partial.unlink(missing_ok=True)
+            print(f"Cannot load {path.name}: {exc}")
+            if self.song.filename == path.name:
+                self.failed_track = path.name
+                self.pending_play = False
+        finally:
+            self.downloads.pop(path, None)
+
+    def cache_track(self, song):
+        path = ASSETS / song.filename
+        if path.is_file():
+            return True
+        # A newly selected song can load alongside a previous transfer.
+        # Avoid queuing intermediate tracks when scrolling rapidly.
+        if (path not in self.downloads and len(self.downloads) < 2
+                and self.failed_track != song.filename):
+            self.downloads[path] = asyncio.create_task(self.fetch_track(path))
+        return False
+
     def preview_time(self):
         elapsed = (pygame.time.get_ticks() - self.preview_at) / 1000
+        if self.pending_play:
+            return self.preview_start
+        if WEB and elapsed >= 0.22 and not self.failed_track:
+            self.cache_track(self.song)
         if elapsed >= 0 and pygame.mixer.get_init():
-            if not self.streaming:
-                pygame.mixer.music.load(str(Path(__file__).with_name("assets") / self.song.filename))
-                pygame.mixer.music.set_volume(0.38)
+            music = pygame.mixer.music
+            if not self.streaming or not music.get_busy():
+                path = ASSETS / self.song.filename
+                continuing = self.streaming and self.clip
+                self.clip = WEB and not path.is_file()
+                if self.clip:
+                    path = ASSETS / "previews" / self.song.filename
+                # Finish the local excerpt before handing off to the full
+                # recording. If still offline, loop the excerpt instead.
+                self.preview_offset = self.preview_start
+                if continuing and not self.clip:
+                    self.preview_offset += 10
+                music.load(str(path))
+                music.set_volume(0.38)
+                music.play(start=0 if self.clip else self.preview_offset,
+                           fade_ms=0 if continuing else 150 if WEB else 300)
                 self.streaming = True
-            if not pygame.mixer.music.get_busy():
-                pygame.mixer.music.play(start=self.preview_start, fade_ms=300)
-            elapsed = pygame.mixer.music.get_pos() / 1000
+            return self.preview_offset + max(0, music.get_pos()) / 1000
         return self.preview_start + max(0, elapsed) % (self.song.duration - self.preview_start)
 
     def adjust(self, step):
@@ -362,6 +418,13 @@ class LevelMenu:
         label("SELECT LEVEL", self.heading, WHITE, WINDOW_W // 2, 72)
         label(f"LIVE PREVIEW   /   {self.song.genre.upper()}", self.small, CYAN, self.field.centerx, 135)
         self.draw_preview(screen)
+        if WEB and (self.pending_play or self.failed_track):
+            message = ("Loading track... Esc to cancel" if self.pending_play
+                       else "Download failed. Press Play to retry.")
+            banner = pygame.Rect(0, 0, self.field.width - 24, 46)
+            banner.center = self.field.center
+            pygame.draw.rect(screen, BG_TOP, banner, border_radius=8)
+            label(message, self.small, WHITE, *banner.center)
         values = (self.song.title, DIFFICULTIES[self.difficulty], {1: "ONCE", 2: "TWICE", 3: "3 TIMES"}[self.plays])
         captions = (f"SONG   {self.song_index + 1} / {len(SONGS)}", "DIFFICULTY", "PLAY TRACK")
         for i, rect in enumerate([*self.rows, self.play, self.back]):
@@ -475,6 +538,12 @@ class Game:
         self.start_game()
 
     def start_game(self):
+        if WEB and not (ASSETS / self.song.filename).is_file():
+            if self.state != LEVEL_SELECT:
+                self.select_level()
+            self.level_menu.failed_track = None
+            self.level_menu.pending_play = True
+            return
         self.plays = self.level_menu.plays
         self.level_duration = self.song.duration * self.plays
         self.notes = build_chart(self.song, self.difficulty, self.plays)
@@ -881,6 +950,8 @@ class Game:
 
     # -- main loop ----------------------------------------------------------
     async def run(self):
+        if WEB and len(SONGS) > 1:
+            self.level_menu.cache_track(SONGS[1])
         running = True
         while running:
             dt = min(self.clock.tick(0 if WEB else FPS) / 1000.0, 0.05)
@@ -894,6 +965,9 @@ class Game:
                                  (y - view.y) * WINDOW_H // view.height)
                 if event.type == pygame.QUIT:
                     running = False
+                elif self.state == LEVEL_SELECT and self.level_menu.pending_play:
+                    if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                        self.level_menu.pending_play = False
                 elif self.state in self.menus:
                     menu = self.menus[self.state]
                     action = menu.handle_event(event)
@@ -953,6 +1027,9 @@ class Game:
                     self.release_lane(LANE_KEYS[event.key])
                 elif event.type == pygame.WINDOWFOCUSLOST and self.state == PLAYING:
                     self.pause(automatic=True)
+            if self.state == LEVEL_SELECT and self.level_menu.pending_play and self.level_menu.cache_track(self.level_menu.song):
+                self.level_menu.pending_play = False
+                self.start_game()
             self.update(dt)
             self.draw()
             await asyncio.sleep(0)

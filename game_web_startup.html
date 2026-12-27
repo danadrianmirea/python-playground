@@ -1,31 +1,26 @@
 <style>
 #stdout, #infobox, #transfer { display: none !important; }
-#br-start {
+#startup-start {
     position: fixed; inset: 0; z-index: 1000000; background: #0a061c;
     display: grid; place-content: center; justify-items: center; gap: 1rem;
     color: white; font: 16px system-ui, sans-serif; text-align: center;
 }
-#br-start strong { color: #58ecff; font: italic 900 30px system-ui, sans-serif; }
-#br-retry { background: #ffda68; color: #100b26; border: 0; border-radius: 6px;
+#startup-start strong { color: #58ecff; font: italic 900 30px system-ui, sans-serif; }
+#startup-retry { background: #ffda68; color: #100b26; border: 0; border-radius: 6px;
             padding: .6rem 1.5rem; font: bold 16px system-ui, sans-serif; cursor: pointer; }
 </style>
-<div id="br-start">
-    <strong>BEAT RUNNER</strong>
-    <div id="br-status" role="status">Starting the game engine...</div>
-    <button id="br-retry" hidden>Try again</button>
+<div id="startup-start">
+    <strong>@TITLE@</strong>
+    <div id="startup-status" role="status">Starting the game engine...</div>
+    <button id="startup-retry" hidden>Try again</button>
 </div>
 <script>
 (() => {
-    const panel = document.getElementById("br-start")
-    const status = document.getElementById("br-status")
-    const retry = document.getElementById("br-retry")
-    const key = "beat-runner.startup-retry." + location.pathname
-    // Hardware hints are optional. A failed start also gets a lighter retry.
-    window.beatLowPower = navigator.hardwareConcurrency <= 4 || navigator.deviceMemory <= 4
-    try {
-        if (sessionStorage.getItem(key)) window.beatLowPower = true
-    } catch {}
-    let timer, reload, bridgeSince
+    const panel = document.getElementById("startup-start")
+    const status = document.getElementById("startup-status")
+    const retry = document.getElementById("startup-retry")
+    const key = "@SLUG@.startup-retry." + location.pathname
+@HARDWARE_HINTS@    let timer, reload, bridgeSince
     function clearRetry() {
         try { sessionStorage.removeItem(key) } catch {}
     }
@@ -47,7 +42,7 @@
                 return
             }
         } catch {}
-        status.textContent = "Couldn't start Beat Runner. Check your connection and try again."
+        status.textContent = "Couldn't start @GAME@. Check your connection and try again."
         retry.hidden = false
     }
     function onError(event) {
@@ -61,7 +56,7 @@
         if (bridgeSince === undefined) bridgeSince = performance.now()
         if (performance.now() - bridgeSince > 3000) failed()
     }, 500)
-    window.beatLoading = message => {
+    window.gameLoading = message => {
         clearTimeout(timer)
         clearTimeout(reload)
         reload = null
@@ -73,8 +68,8 @@
             retry.hidden = false
         }, 25000)
     }
-    window.beatFailed = failed
-    window.beatReady = () => {
+    window.gameFailed = failed
+    window.gameReady = () => {
         clearInterval(watch)
         clearTimeout(timer)
         clearTimeout(reload)
@@ -82,6 +77,6 @@
         clearRetry()
         panel.remove()
     }
-    window.beatLoading(status.textContent)
+    window.gameLoading(status.textContent)
 })()
 </script>
