@@ -1,0 +1,82 @@
+<style>
+#infobox, #transfer { display: none !important; }
+#br-start {
+    position: fixed; inset: 0; z-index: 1000000; background: #0a061c;
+    display: grid; place-content: center; justify-items: center; gap: 1rem;
+    color: white; font: 16px system-ui, sans-serif; text-align: center;
+}
+#br-start strong { color: #58ecff; font: italic 900 30px system-ui, sans-serif; }
+#br-retry { background: #ffda68; color: #100b26; border: 0; border-radius: 6px;
+            padding: .6rem 1.5rem; font: bold 16px system-ui, sans-serif; cursor: pointer; }
+</style>
+<div id="br-start">
+    <strong>BEAT RUNNER</strong>
+    <div id="br-status" role="status">Starting the game engine...</div>
+    <button id="br-retry" hidden>Try again</button>
+</div>
+<script>
+(() => {
+    const panel = document.getElementById("br-start")
+    const status = document.getElementById("br-status")
+    const retry = document.getElementById("br-retry")
+    const key = "beat-runner.startup-retry." + location.pathname
+    let timer, reload, bridgeSince
+    function clearRetry() {
+        try { sessionStorage.removeItem(key) } catch {}
+    }
+    function restart() {
+        // There is no gameplay to save during startup. Avoid pygbag's exit prompt.
+        window.onbeforeunload = null
+        location.reload()
+    }
+    retry.onclick = () => { clearRetry(); restart() }
+    function failed() {
+        if (!panel.isConnected || reload) return
+        clearTimeout(timer)
+        // Allow one automatic recovery. Embedded pages may deny storage.
+        try {
+            if (!sessionStorage.getItem(key)) {
+                sessionStorage.setItem(key, "1")
+                status.textContent = "Startup interrupted. Trying again..."
+                reload = setTimeout(restart, 1200)
+                return
+            }
+        } catch {}
+        status.textContent = "Couldn't start Beat Runner. Check your connection and try again."
+        retry.hidden = false
+    }
+    function onError(event) {
+        if (event.target === window || event.target.id === "site") failed()
+    }
+    window.addEventListener("error", onError, true)
+    // pygbag 0.9.3 catches a failed Python startup internally. Its postRun
+    // hook sets window.python, but a failed interpreter has no message bridge.
+    const watch = setInterval(() => {
+        if (!window.python || typeof window.python.postMessage === "function") return
+        bridgeSince ??= performance.now()
+        if (performance.now() - bridgeSince > 3000) failed()
+    }, 500)
+    window.beatLoading = message => {
+        clearTimeout(timer)
+        clearTimeout(reload)
+        reload = null
+        status.textContent = message
+        retry.hidden = true
+        // A slow connection can still finish. Never force a reload on time alone.
+        timer = setTimeout(() => {
+            status.textContent = message + " This is taking longer than usual."
+            retry.hidden = false
+        }, 25000)
+    }
+    window.beatFailed = failed
+    window.beatReady = () => {
+        clearInterval(watch)
+        clearTimeout(timer)
+        clearTimeout(reload)
+        window.removeEventListener("error", onError, true)
+        clearRetry()
+        panel.remove()
+    }
+    window.beatLoading(status.textContent)
+})()
+</script>

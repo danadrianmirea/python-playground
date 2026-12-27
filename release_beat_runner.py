@@ -100,15 +100,22 @@ from pathlib import Path
 from beat_runner_game.game import Game
 
 async def main():
-    platform.window.infobox.style.display = "block"
-    platform.window.infobox.innerText = "Loading Beat Runner..."
-    assets = Path(__file__).resolve().parent / "assets" / "beat_runner"
-    assets.mkdir(parents=True,exist_ok=True)
-    async with platform.fopen("startup.data", "rb") as stream:
-        with tarfile.open(fileobj=stream, mode="r:") as music:
-            music.extractall(path=assets, filter="data")
-    platform.window.infobox.style.display = "none"
-    await Game().loop()
+    platform.window.beatLoading("Loading fonts and music...")
+    try:
+        assets = Path(__file__).resolve().parent / "assets" / "beat_runner"
+        assets.mkdir(parents=True,exist_ok=True)
+        async with platform.fopen("startup.data", "rb") as stream:
+            with tarfile.open(fileobj=stream, mode="r:") as music:
+                music.extractall(path=assets, filter="data")
+        platform.window.beatLoading("Preparing the menu...")
+        game = Game()
+        game.draw()
+        game.present()
+    except Exception:
+        platform.window.beatFailed()
+        raise
+    platform.window.beatReady()
+    await game.loop()
 
 asyncio.run(main())
 """,
@@ -159,17 +166,28 @@ asyncio.run(main())
     start = html.index("    if platform.window.location.host.find('.itch.zone')")
     end = html.index("    # preloader will change", start)
     html = html[:start] + """    import tarfile
+    platform.window.beatLoading("Loading game files...")
     # itch.io can serve the archive uncompressed, so let tarfile detect gzip.
-    async with platform.fopen("beat-runner.data", "rb") as archive:
-        with tarfile.open(fileobj=archive, mode="r:*") as payload:
-            payload.extractall(path=appdir.as_posix(), filter="tar")
+    try:
+        async with platform.fopen("beat-runner.data", "rb") as archive:
+            with tarfile.open(fileobj=archive, mode="r:*") as payload:
+                payload.extractall(path=appdir.as_posix(), filter="tar")
+    except Exception:
+        platform.window.beatFailed()
+        raise
+    platform.window.beatLoading("Starting Pygame...")
 
 """ + html[end:]
+    startup = (ROOT / "beat_runner_startup.html").read_text(encoding="utf-8")
     # Start drawing immediately, even when the browser suspends audio.
     gate = html.index("    if not platform.window.MM.UME:")
     resume = html.index("    # start async top level machinery", gate)
     html = html[:gate] + html[resume:]
+    # Declare the encoding before pygbag's long inline Python script.
     for old, new in (
+        ('<meta charset="UTF-8">', ''),
+        ('<html lang="en-us">', '<html lang="en-us"><meta charset="UTF-8">'),
+        ("<body>", "<body>\n" + startup),
         ("ume_block : 1", "ume_block : 0"),
         (
             "Loading Beat Runner from beat-runner.apk",
