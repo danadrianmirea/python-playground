@@ -55,6 +55,7 @@ PAUSE = ["Resume", "Restart level", "Settings", "Main menu"]
 JUMP = (p.K_SPACE, p.K_UP, p.K_w)
 
 
+PRELOAD_PAGES = {"Main menu", "Tracks", "Settings"}
 PAGE_SIZE = 10
 PAGE_CONTROL = (596, 15, 470, 34)
 
@@ -235,12 +236,13 @@ class Game:
         self.buttons = []
         self.page_start = 0
         self.timer = 0
-        if page == "Main menu":
-            if not self.audio.channels:
-                self.audio.play(campaign(0), 0, self.settings, menu=True)
-            if WEB:
-                self.menu_tracks = iter(range(1, len(TRACKS)))
-                self.preload_menu_track()
+        if page == "Main menu" and not self.audio.channels:
+            self.audio.play(campaign(0), 0, self.settings, menu=True)
+        if WEB and page in PRELOAD_PAGES:
+            # Campaign and Practice both use the Tracks page. Cached songs
+            # are skipped, and each menu visit can retry missing downloads.
+            self.menu_tracks = iter(range(1, len(TRACKS)))
+            self.preload_menu_track()
 
     def choices(self):
         if self.page == "Tracks":
@@ -263,9 +265,8 @@ class Game:
         return MAIN if self.page == "Main menu" else []
 
     def preload_menu_track(self):
-        # Let any transfer already in progress finish. Only queue another
-        # while on the main menu, trying failed tracks once per visit.
-        if self.page != "Main menu" or self.downloads:
+        # Let active transfers finish before starting another background song.
+        if self.page not in PRELOAD_PAGES or self.downloads:
             return
         for index in self.menu_tracks:
             if self.cache_track(music_path(index)) is not None:

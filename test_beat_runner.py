@@ -132,7 +132,7 @@ class CampaignTest(unittest.TestCase):
             r.step()
         self.assertTrue(r.dead)
 
-    def test_main_menu_preload(self):
+    def test_menu_preload(self):
         import asyncio
         from contextlib import asynccontextmanager
         from types import SimpleNamespace
@@ -164,18 +164,34 @@ class CampaignTest(unittest.TestCase):
                 g.menu("Main menu")
                 await g.downloads[paths[1]]
                 self.assertEqual(list(g.downloads), [paths[2]])
+                g.mode = "Campaign"
                 g.menu("Tracks")
                 await g.downloads[paths[2]]
-                self.assertFalse(g.downloads)
+                await g.downloads[paths[1]]  # retry the earlier failure
+                g.mode = "Practice"
+                g.menu("Tracks")
+                await g.downloads[paths[3]]
+                g.menu("Settings")
+                await g.downloads[paths[4]]
                 g.menu("Playing")
-                g.prefetch_next(4)
                 await g.downloads[paths[5]]
+                self.assertFalse(g.downloads)
+                g.prefetch_next(7)
+                await g.downloads[paths[8]]
+                self.assertFalse(g.downloads)
+                g.menu("Paused")
+                g.menu("Settings")
+                self.assertEqual(list(g.downloads), [paths[6]])
+                g.menu("Paused")
+                await g.downloads[paths[6]]
+                self.assertFalse(g.downloads)
+                g.menu("Results")
                 self.assertFalse(g.downloads)
                 g.menu("Main menu")
                 while g.downloads:
                     self.assertEqual(len(g.downloads), 1)
                     await next(iter(g.downloads.values()))
-                expected = [1, 2, 5, 1, 3, 4, *range(6, len(TRACKS))]
+                expected = [1, 2, 1, 3, 4, 5, 8, 6, 7, *range(9, len(TRACKS))]
                 self.assertEqual(calls, [paths[i].name for i in expected])
                 g.menu("Main menu")
                 self.assertFalse(g.downloads)
@@ -213,6 +229,7 @@ class CampaignTest(unittest.TestCase):
                 g.settings = {}
                 g.mode = "Practice"
                 g.page = "Tracks"
+                g.menu_tracks = iter(())  # isolate foreground requests
                 g.launch = Mock()
                 g.downloads = {}
                 g.loading = None

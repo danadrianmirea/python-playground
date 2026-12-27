@@ -114,7 +114,7 @@ python3 serve_beat_runner.py --build
 
 Open `http://127.0.0.1:8000/` and press Ctrl+C in the terminal to stop the server. Omit `--build` to serve an existing release or add `--port 8080` to change ports. The server only listens on localhost. The browser needs internet access to download pygbag's hosted runtime. The browser scales the game to fit the available 16:9 area. The Motion setting controls visual effects independently of background downloads.
 
-The menu opens with the first song and fonts and downloads remaining songs in order, one at a time, while the main menu is open. Leaving it lets the current transfer finish and stops the queue. Starting a level preloads only the following song. Returning to the main menu resumes with the earliest missing song. Previews only fetch the selected song. Downloads are shared and cached until the page reloads. Esc cancels the selection while the download finishes in the background.
+The first song and fonts load at startup. The main menu, Campaign and Practice track lists, and Settings download missing songs in order, one at a time. Selecting or previewing a track requests it immediately or reuses its active download. Outside these menus, existing transfers can finish and the background queue stops. Starting a level preloads only the following song. Returning to any of these menus resumes with the earliest missing song. Songs stay cached until the page reloads. Esc cancels the selection while the download finishes in the background.
 
 ```sh
 python3 publish_beat_runner.py --dry-run
