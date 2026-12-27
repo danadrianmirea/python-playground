@@ -16,7 +16,7 @@ from zipfile import ZipFile
 
 import release_racing_game as release
 
-PROJECT_FILE = release.TOOLS / "itch-project"
+PROJECT_FILE = Path.home() / ".local/share/apex-rush/itch-project"
 CHANNELS = {
     "windows": ("Windows", {"ApexRush.exe"}),
     "linux": ("Linux", {"ApexRush"}),

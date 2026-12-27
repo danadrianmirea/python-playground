@@ -4,7 +4,7 @@ Windows hosts build Windows and Web only.
 Windows: python -m pip install pygame-ce==2.5.8 pyinstaller==6.16.0 pygbag==0.9.3
          python release_racing_game.py
 
-Linux: python3 release_racing_game.py uses the per-user Apex Rush tools if installed.
+Linux: python3 release_racing_game.py uses the shared .venv/game-release tools if installed.
        Otherwise install Wine and Windows Python 3.12 x64 in its prefix.
        python3 -m pip install pygbag==0.9.3 pygame-ce==2.5.8 pyinstaller==6.16.0
        wine python.exe -m pip install pygame-ce==2.5.8 pyinstaller==6.16.0
@@ -12,7 +12,6 @@ Linux: python3 release_racing_game.py uses the per-user Apex Rush tools if insta
 Set WINE_PYTHON to the Windows python.exe path if it isn't on Wine's PATH.
 The web build downloads pygbag's template and uses its hosted WASM runtime.
 """
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -20,48 +19,26 @@ import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from game_release_tools import TOOLS, build_env, desktop_runner
+
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
 ART = Path("assets/apex.png")
-TOOLS = Path.home() / ".local/share/apex-rush"
 
 
 def windows(stage):
-    python = [sys.executable]
-    env = os.environ.copy()
-    if os.name != "nt":
-        local = TOOLS / "usr/lib/wine"
-        if (local / "wine64").is_file() and "WINE_PYTHON" not in env:
-            python = [local / "wine64", TOOLS / "tools/python.exe"]
-            env.update(WINEPREFIX=str(TOOLS / "prefix"), WINEDEBUG="-all",
-                       WINESERVER=str(local / "wineserver64"), WINELOADER=str(python[0]))
-        else:
-            wine = shutil.which("wine") or shutil.which("wine64")
-            if not wine:
-                raise SystemExit("Install Wine and Windows Python first. See the script header.")
-            python = [wine, env.get("WINE_PYTHON", "python.exe")]
-        # Host Python packages can shadow the Windows pygame DLLs under Wine.
-        env.pop("PYTHONPATH", None)
-        env.pop("PYTHONHOME", None)
-    return desktop(stage, python, env, "Windows", "ApexRush.exe", b"MZ")
+    return desktop(stage, "Windows", "ApexRush.exe", b"MZ")
 
 
 def linux(stage):
-    env = os.environ.copy()
-    local = TOOLS / "linux"
-    if (local / "PyInstaller").is_dir():
-        env["PYTHONPATH"] = str(local)
-        env["PYTHONNOUSERSITE"] = "1"
-    return desktop(stage, [sys.executable], env, "Linux", "ApexRush", b"\x7fELF")
+    return desktop(stage, "Linux", "ApexRush", b"\x7fELF")
 
 
-def desktop(stage, python, env, target, filename, magic):
-    subprocess.run([*python, "-c", "import pygame.base, pygame.font, pygame.mixer"],
-                   cwd=stage, env=env, check=True, stdin=subprocess.DEVNULL)
-    subprocess.run([
-        *python, "-m", "PyInstaller", "--onefile", "--windowed", "--name", "ApexRush",
-        "--workpath", f"build/{target}", "--add-data", "assets/apex.png:assets", "racing_game.py",
-    ], cwd=stage, env=env, check=True, stdin=subprocess.DEVNULL)
+def desktop(stage, target, filename, magic):
+    run = desktop_runner(stage, windows=target == "Windows")
+    run("-c", "import pygame.base, pygame.font, pygame.mixer")
+    run("-m", "PyInstaller", "--onefile", "--windowed", "--name", "ApexRush",
+        "--workpath", f"build/{target}", "--add-data", "assets/apex.png:assets", "racing_game.py")
     exe = stage / "dist" / filename
     with exe.open("rb") as stream:
         if stream.read(len(magic)) != magic:
@@ -171,9 +148,7 @@ def web(stage):
     (app / "assets").mkdir(parents=True)
     shutil.copyfile(stage / "racing_game.py", app / "main.py")
     shutil.copyfile(stage / ART, app / ART)
-    env = os.environ.copy()
-    if (TOOLS / "python/pygbag").is_dir():
-        env["PYTHONPATH"] = str(TOOLS / "python")
+    env = build_env(web=True)
     subprocess.run([
         sys.executable, "-m", "pygbag", "--build", "--no_opt", "--title",
         "Apex Rush", app.name,
@@ -192,7 +167,7 @@ def write_linux_launcher(release):
     launcher.write_text('''#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-base="$HOME/.local/share/apex-rush"
+base="$(cd ../../.venv/game-release && pwd)"
 export WINEPREFIX="$base/prefix"
 export WINELOADER="$base/usr/lib/wine/wine64"
 export WINESERVER="$base/usr/lib/wine/wineserver64"

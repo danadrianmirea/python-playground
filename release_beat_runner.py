@@ -3,15 +3,16 @@
 python release_beat_runner.py                     # all supported targets
 python release_beat_runner.py Web Linux Windows   # or select individual targets
 
+Linux uses .venv/game-release when available.
 Install pygame-ce==2.5.8 pyinstaller==6.16.0 pygbag==0.9.3 with pip.
-On Linux, install Wine and set WINE_PYTHON to a Windows Python 3.12
-with pygame-ce and PyInstaller installed. Native Windows builds omit Linux.
+For Windows builds on Linux, install Wine and Windows Python 3.12 with
+pygame-ce and PyInstaller in .venv/game-release/windows/ or set WINE_PYTHON
+to the interpreter path. Native Windows builds omit Linux.
 Web uses pygbag's hosted Emscripten runtime and requires internet access.
 """
 
 import argparse
 from beat_runner_game.levels import TRACK_IDS
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -20,9 +21,10 @@ import tarfile
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from game_release_tools import TOOLS, build_env, desktop_runner
+
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist" / "beat-runner"
-TOOLS = ROOT / ".venv" / "game-release"
 WEB_TRACKS = {f"{track + 1:02}.ogg" for track in TRACK_IDS[1:]}
 CHANNELS = {
     "windows": ("Windows", {"BeatRunner.exe"}),
@@ -50,53 +52,9 @@ def stage_game(stage):
         shutil.copyfile(ROOT / file, stage / file)
 
 
-def build_env(web=False):
-    env = os.environ.copy()
-    local = TOOLS / "linux"
-    if web and (TOOLS / "python/pygbag").is_dir():
-        local = TOOLS / "python"
-    if sys.platform == "linux" and local.is_dir() and sys.prefix == sys.base_prefix:
-        env.update(PYTHONPATH=str(local), PYTHONNOUSERSITE="1")
-    return env
-
-
 def desktop(stage, target):
-    env = build_env()
-    python = [sys.executable]
     windows = target == "Windows"
-    if windows and os.name != "nt":
-        local = TOOLS / "usr/lib/wine"
-        if (local / "wine64").is_file() and "WINE_PYTHON" not in env:
-            python = [local / "wine64", TOOLS / "tools/python.exe"]
-            env.update(
-                WINEPREFIX=str(TOOLS / "prefix"),
-                WINESERVER=str(local / "wineserver64"),
-                WINELOADER=str(python[0]),
-            )
-        else:
-            wine = shutil.which("wine") or shutil.which("wine64")
-            if not wine:
-                raise SystemExit("Install Wine or build Windows on a Windows host.")
-            bundled = TOOLS / "windows" / "python.exe"
-            default = str(bundled) if bundled.is_file() else "python.exe"
-            python = [wine, env.get("WINE_PYTHON", default)]
-        env.pop("PYTHONPATH", None)
-        env.pop("PYTHONHOME", None)
-        env.setdefault("WINEDEBUG", "-all")
-
-    def run(*args):
-        # Wine needs usable standard handles even from a detached terminal.
-        command = [*python, *args]
-        result = subprocess.run(
-            command,
-            cwd=stage,
-            env=env,
-            input=b"",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-        print(result.stdout.decode(errors="replace"), flush=True)
-        result.check_returncode()
+    run = desktop_runner(stage, windows)
 
     run(
         "-c",

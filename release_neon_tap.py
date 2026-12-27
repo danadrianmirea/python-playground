@@ -3,14 +3,15 @@
 python release_neon_tap.py                     # all supported targets
 python release_neon_tap.py Web Linux Windows   # or select individual targets
 
+Linux uses .venv/game-release when available.
 Install pygame-ce==2.5.8 pyinstaller==6.16.0 pygbag==0.9.3 with pip.
-On Linux, install Wine and set WINE_PYTHON to a Windows Python 3.12
-with pygame-ce and PyInstaller installed. Native Windows builds omit Linux.
+For Windows builds on Linux, install Wine and Windows Python 3.12 with
+pygame-ce and PyInstaller in .venv/game-release/windows/ or set WINE_PYTHON
+to the interpreter path. Native Windows builds omit Linux.
 Web uses pygbag's hosted Emscripten runtime and requires internet access.
 """
 import argparse
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -19,9 +20,10 @@ import tarfile
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from game_release_tools import TOOLS, build_env, desktop_runner
+
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist" / "neon-tap"
-TOOLS = ROOT / ".venv" / "neon-release"
 CHANNELS = {
     "windows": ("Windows", {"NeonTap.exe"}),
     "linux": ("Linux", {"NeonTap"}),
@@ -39,31 +41,12 @@ def stage_game(stage):
         shutil.copyfile(assets / name, stage / "assets" / name)
 
 
-def build_env():
-    env = os.environ.copy()
-    local = TOOLS / "linux"
-    if sys.platform == "linux" and local.is_dir():
-        env.update(PYTHONPATH=str(local), PYTHONNOUSERSITE="1")
-    return env
-
-
 def desktop(stage, target):
-    env = build_env()
-    python = [sys.executable]
     windows = target == "Windows"
-    if windows and os.name != "nt":
-        wine = shutil.which("wine") or shutil.which("wine64")
-        if not wine:
-            raise SystemExit("Install Wine or build Windows on a Windows host.")
-        local = TOOLS / "windows" / "python.exe"
-        python = [wine, env.get("WINE_PYTHON", str(local) if local.exists() else "python.exe")]
-        env.pop("PYTHONPATH", None)
-        env.pop("PYTHONHOME", None)
-        env.setdefault("WINEDEBUG", "-all")
-    subprocess.run([*python, "-m", "PyInstaller", "--onefile", "--windowed",
-                    "--name", "NeonTap", "--workpath", f"build/{target}",
-                    "--add-data", "assets:assets", "neon_tap.py"],
-                   cwd=stage, env=env, check=True, stdin=subprocess.DEVNULL)
+    run = desktop_runner(stage, windows)
+    run("-m", "PyInstaller", "--onefile", "--windowed",
+        "--name", "NeonTap", "--workpath", f"build/{target}",
+        "--add-data", "assets:assets", "neon_tap.py")
     exe = stage / "dist" / ("NeonTap.exe" if windows else "NeonTap")
     with exe.open("rb") as stream:
         if not stream.read(4).startswith(b"MZ" if windows else b"\x7fELF"):
@@ -103,7 +86,7 @@ async def main():
 asyncio.run(main())
 """, encoding="utf-8")
     subprocess.run([sys.executable, "-m", "pygbag", "--build", "--no_opt",
-                    "--title", "Neon Tap", app.name], cwd=stage, env=build_env(), check=True)
+                    "--title", "Neon Tap", app.name], cwd=stage, env=build_env(web=True), check=True)
     output = app / "build/web"
     shutil.move(stage / "songs.data", output / "songs.data")
     page = output / "index.html"
