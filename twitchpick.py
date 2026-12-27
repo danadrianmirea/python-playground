@@ -32,6 +32,7 @@ How results work
   locally and sorts results by descending viewer count. Use Up/Down
   to highlight a channel and Left/Right to lower or raise playback quality.
   Press Enter to launch the channel in the background.
+  Press o to open the highlighted channel in your default browser (xdg-open).
   Press Ctrl+C to copy its command without launching it.
   Press n for next results, p for previous results, r to refresh the
   displayed streams and cached next results, or q to quit. Press s
@@ -448,6 +449,21 @@ def launch(row, args):
     return f"Launched in background (pid {proc.pid}) • {url}", True
 
 
+def open_browser(row, args):
+    url = "https://www.twitch.tv/" + row["user_login"]
+    if args.demo:
+        return "Demo only • " + url, True
+    exe = shutil.which("xdg-open")
+    if not exe:
+        return "Cannot find xdg-open on PATH to open " + url, False
+    try:
+        subprocess.Popen([exe, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as err:
+        return "Could not open browser: " + clean(err), False
+    return "Opened in browser • " + url, True
+
+
 def _put(win, y, x, text, attr=0, width=None):
     try:
         height, cols = win.getmaxyx()
@@ -563,7 +579,7 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers,
                     status = message or ("s exclude streamer  •  c exclude category" if args.browse else "")
                 _put(stdscr, height - 2, 0, " " * (cols - 1))
                 _put(stdscr, height - 2, 1, status, status_attr)
-            hint = "↑/↓ select  •  Enter play  •  Ctrl+C copy"
+            hint = "↑/↓ select  •  Enter play  •  o open in browser  •  Ctrl+C copy"
             if can_prev:
                 hint += "  •  p prev"
             if has_next:
@@ -613,6 +629,9 @@ def _show_curses(rows, has_next, args, offset, can_prev, categories, streamers,
                     message_attr = ok_attr if ok else err_attr
             elif key == 3 and rows:
                 message, ok = copy_command(rows[sel], args)
+                message_attr = ok_attr if ok else err_attr
+            elif key == ord("o") and rows:
+                message, ok = open_browser(rows[sel], args)
                 message_attr = ok_attr if ok else err_attr
             elif key == ord("n"):
                 if has_next:
