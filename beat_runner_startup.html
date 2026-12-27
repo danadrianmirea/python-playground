@@ -1,5 +1,5 @@
 <style>
-#infobox, #transfer { display: none !important; }
+#stdout, #infobox, #transfer { display: none !important; }
 #br-start {
     position: fixed; inset: 0; z-index: 1000000; background: #0a061c;
     display: grid; place-content: center; justify-items: center; gap: 1rem;
@@ -20,6 +20,11 @@
     const status = document.getElementById("br-status")
     const retry = document.getElementById("br-retry")
     const key = "beat-runner.startup-retry." + location.pathname
+    // Hardware hints are optional. A failed start also gets a lighter retry.
+    window.beatLowPower = navigator.hardwareConcurrency <= 4 || navigator.deviceMemory <= 4
+    try {
+        if (sessionStorage.getItem(key)) window.beatLowPower = true
+    } catch {}
     let timer, reload, bridgeSince
     function clearRetry() {
         try { sessionStorage.removeItem(key) } catch {}
@@ -53,7 +58,7 @@
     // hook sets window.python, but a failed interpreter has no message bridge.
     const watch = setInterval(() => {
         if (!window.python || typeof window.python.postMessage === "function") return
-        bridgeSince ??= performance.now()
+        if (bridgeSince === undefined) bridgeSince = performance.now()
         if (performance.now() - bridgeSince > 3000) failed()
     }, 500)
     window.beatLoading = message => {

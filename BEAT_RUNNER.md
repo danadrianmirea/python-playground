@@ -112,7 +112,9 @@ The ZIPs and extracted builds live in `dist/beat-runner/`. To rebuild just the w
 python3 serve_beat_runner.py --build
 ```
 
-Open `http://127.0.0.1:8000/` and press Ctrl+C in the terminal to stop the server. Omit `--build` to serve an existing release or add `--port 8080` to change ports. The server only listens on localhost. The browser needs internet access to download pygbag's hosted runtime. The menu opens with the first song and fonts and downloads remaining songs in order, one at a time, while the main menu is open. Leaving it lets the current transfer finish and stops the queue. Starting a level preloads only the following song. Returning to the main menu resumes with the earliest missing song. Previews only fetch the selected song. Downloads are shared and cached until the page reloads. Esc cancels the selection while the download finishes in the background.
+Open `http://127.0.0.1:8000/` and press Ctrl+C in the terminal to stop the server. Omit `--build` to serve an existing release or add `--port 8080` to change ports. The server only listens on localhost. The browser needs internet access to download pygbag's hosted runtime. The web build starts at 960 × 540. **Settings → Low power** keeps that resolution, reduces motion effects and loads songs on demand. The browser still scales the picture to fill the available 16:9 area. This mode defaults to on when the browser reports at most four logical processors or at most 4 GB of device memory, or after an automatic startup retry. A saved preference takes priority. Turning Low power off restores adaptive resolution and the previous Motion setting.
+
+In normal mode the menu opens with the first song and fonts and downloads remaining songs in order, one at a time, while the main menu is open. Leaving it lets the current transfer finish and stops the queue. Starting a level preloads only the following song. Returning to the main menu resumes with the earliest missing song. Previews only fetch the selected song. Downloads are shared and cached until the page reloads. Esc cancels the selection while the download finishes in the background.
 
 ```sh
 python3 publish_beat_runner.py --dry-run

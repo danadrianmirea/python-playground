@@ -105,6 +105,9 @@ class CampaignTest(unittest.TestCase):
             p.mixer.init(SR, -16, 2)
             try:
                 player = Sound()
+                player.play(campaign(0), 0, {"Music": 7}, menu=True)
+                self.assertFalse(player.data)
+                self.assertTrue(player.channels[0].get_busy())
                 for i in range(len(TRACKS)):
                     lv = campaign(i)
                     self.assertTrue(Path(lv.music).is_file())
@@ -156,6 +159,13 @@ class CampaignTest(unittest.TestCase):
             with patch.object(game, "WEB", True), patch.object(
                 game, "platform", SimpleNamespace(fopen=fetch), create=True
             ), patch.object(game, "music_path", side_effect=paths.__getitem__):
+                g.settings = {"Low power": 1, "Motion": 1}
+                g.menu("Main menu")
+                g.prefetch_next(0)
+                self.assertFalse(g.downloads)
+                self.assertFalse(g.motion)
+                g.settings["Low power"] = 0
+                self.assertTrue(g.motion)
                 g.menu("Main menu")
                 await g.downloads[paths[1]]
                 self.assertEqual(list(g.downloads), [paths[2]])

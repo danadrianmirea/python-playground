@@ -131,10 +131,9 @@ class Sound:
         if not self.effects:
             return
         key = lv.music
-        if key != self.key:
+        if menu or key != self.key or not self.data:
             try:
-                raw=pg.mixer.Sound(lv.music).get_raw()
-                samples=memoryview(raw).cast("h",(len(raw)//(2*self.channels_per_frame),self.channels_per_frame))
+                song = pg.mixer.Sound(lv.music)
             except (OSError, pg.error):
                 self.error = "Track unavailable"
                 self.data = []
@@ -142,6 +141,18 @@ class Sound:
                 logging.exception(self.error)
                 return
             self.error = ""
+            if menu:
+                # The menu needs only the decoded song, not gameplay stems.
+                self.key = key
+                self.data = []
+                channel = pg.mixer.Channel(0)
+                channel.set_volume(settings["Music"] / 10)
+                channel.play(song, loops=-1)
+                self.channels.append(channel)
+                return
+            raw = song.get_raw()
+            del song
+            samples = memoryview(raw).cast("h", (len(raw) // (2 * self.channels_per_frame), self.channels_per_frame))
             self.data = [samples]
             # Extra percussion follows the takeoffs and stays silent until Overdrive.
             stem=bytearray(len(raw))
@@ -160,13 +171,6 @@ class Sound:
                     stem[start:start+len(block)]=block
             self.data.append(memoryview(stem).cast("h",samples.shape))
             self.key = key
-        if menu:
-            # Loop the full mix without the gameplay offset or Overdrive stem.
-            channel = pg.mixer.Channel(0)
-            channel.set_volume(settings["Music"] / 10)
-            channel.play(pg.mixer.Sound(buffer=self.data[0].cast("B")), loops=-1)
-            self.channels.append(channel)
-            return
         first = round(SR * (lv.seconds(beat) + settings["Sync ms"] / 1000))
         for i, a in enumerate(self.data):
             sample=a[max(first,0):].cast("B")

@@ -136,9 +136,9 @@ asyncio.run(main())
             "--build",
             "--no_opt",
             "--width",
-            "1920",
+            "960",
             "--height",
-            "1080",
+            "540",
             "--title",
             "Beat Runner",
             *extra,
@@ -188,6 +188,8 @@ asyncio.run(main())
         ('<meta charset="UTF-8">', ''),
         ('<html lang="en-us">', '<html lang="en-us"><meta charset="UTF-8">'),
         ("<body>", "<body>\n" + startup),
+        # The release needs audio and graphics, without the debug terminal.
+        ('data-os="vtx,snd,gui"', 'data-os="stdout,snd,gui"'),
         ("ume_block : 1", "ume_block : 0"),
         (
             "Loading Beat Runner from beat-runner.apk",
