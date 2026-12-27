@@ -22,7 +22,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist" / "beat-runner"
-TOOLS = Path.home() / ".local/share/apex-rush"
+TOOLS = ROOT / ".venv" / "game-release"
 WEB_TRACKS = {f"{track + 1:02}.ogg" for track in TRACK_IDS[1:]}
 CHANNELS = {
     "windows": ("Windows", {"BeatRunner.exe"}),
@@ -52,7 +52,9 @@ def stage_game(stage):
 
 def build_env(web=False):
     env = os.environ.copy()
-    local = TOOLS / ("python" if web else "linux")
+    local = TOOLS / "linux"
+    if web and (TOOLS / "python/pygbag").is_dir():
+        local = TOOLS / "python"
     if sys.platform == "linux" and local.is_dir() and sys.prefix == sys.base_prefix:
         env.update(PYTHONPATH=str(local), PYTHONNOUSERSITE="1")
     return env
@@ -75,7 +77,9 @@ def desktop(stage, target):
             wine = shutil.which("wine") or shutil.which("wine64")
             if not wine:
                 raise SystemExit("Install Wine or build Windows on a Windows host.")
-            python = [wine, env.get("WINE_PYTHON", "python.exe")]
+            bundled = TOOLS / "windows" / "python.exe"
+            default = str(bundled) if bundled.is_file() else "python.exe"
+            python = [wine, env.get("WINE_PYTHON", default)]
         env.pop("PYTHONPATH", None)
         env.pop("PYTHONHOME", None)
         env.setdefault("WINEDEBUG", "-all")
@@ -153,7 +157,7 @@ asyncio.run(main())
         encoding="utf-8",
     )
     # Reuse pygbag's versioned template cache on offline development hosts.
-    cache = ROOT / "build/apex-web/build/web-cache"
+    cache = ROOT / "build/beat-runner/web-cache"
     extra = []
     template = cache / "27613e24ba16d44f2a5c88150c6d64e5.tmpl"
     icon = cache / "29a2a48092f8c1a6595a20019f830691.png"
@@ -179,6 +183,12 @@ asyncio.run(main())
         env=build_env(web=True),
         check=True,
     )
+    if not extra:
+        for asset in (template, icon):
+            downloaded = app / "build/web-cache" / asset.name
+            if downloaded.is_file():
+                cache.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(downloaded, asset)
     output = app / "build/web"
     shutil.move(stage / "startup.data", output / "startup.data")
     for name in WEB_TRACKS:

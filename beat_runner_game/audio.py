@@ -23,20 +23,40 @@ class Sound:
         if not pg.mixer.get_init():
             self.error = "Audio unavailable"
             return
+        # Music and previews use 0 and 1. Keep crashes independent of both
+        # soundtrack changes and the automatic effect channel pool.
+        pg.mixer.set_reserved(3)
+        self.crash_channel = pg.mixer.Channel(2)
         self.channels_per_frame = pg.mixer.get_init()[2]
-        for name,f in [("jump",480),("death",105),("gem",940)]:
-            count=int(SR*(.38 if name=="death" else .11))
+        self.effects["death"] = self.make_crash()
+        for name,f in [("jump",480),("gem",940)]:
+            count=int(SR*.11)
             volume=6500 if name=="jump" else 12500
-            sweep=-1 if name=="death" else 4
             pcm=array("h")
             for i in range(count):
                 t=i/SR
-                v=int(sin(tau*f*t*(1+t*sweep))*exp(-14*t)*volume)
+                v=int(sin(tau*f*t*(1+t*4))*exp(-14*t)*volume)
                 pcm.extend([v]*self.channels_per_frame)
             self.effects[name]=pg.mixer.Sound(buffer=pcm.tobytes())
 
         self.effects["countdown"] = self.make_countdown(CHECKPOINT_COUNTDOWN)
         self.effects["resume"] = self.make_countdown(PAUSE_COUNTDOWN)
+
+    def make_crash(self):
+        # Keep the impact audible on speakers that roll off bass below 100 Hz.
+        rate = pg.mixer.get_init()[0]
+        frames = round(rate * 0.38)
+        rng = random.Random(42)
+        pcm = array("h")
+        for i in range(frames):
+            t = i / rate
+            phase = tau * (330 * t - 250 * t * t)
+            impact = 0.46 * sin(phase) + 0.23 * sin(phase * 2.7)
+            grit = 0.3 * rng.uniform(-1, 1) * exp(-7 * t)
+            envelope = exp(-3 * t) * min(1, (frames - i) / (rate * 0.05))
+            sample = int(32767 * envelope * (impact + grit))
+            pcm.extend([sample] * self.channels_per_frame)
+        return pg.mixer.Sound(buffer=pcm.tobytes())
 
     def make_countdown(self, duration):
         # One buffer keeps all three beeps in time. Leave a gap after
@@ -163,4 +183,7 @@ class Sound:
         if k in self.effects:
             s = self.effects[k]
             s.set_volume(settings["Effects"] / 10)
-            s.play()
+            if k == "death":
+                self.crash_channel.play(s)
+            else:
+                s.play()

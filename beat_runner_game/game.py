@@ -97,8 +97,6 @@ class Game:
         }
         self.display()
         self.audio = Sound()
-        if p.mixer.get_init():
-            p.mixer.set_reserved(2)
         self.time = self.timer = 0
         self.running = True
         self.show_fps = False

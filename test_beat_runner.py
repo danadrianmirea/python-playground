@@ -62,6 +62,39 @@ class CampaignTest(unittest.TestCase):
                     self.fail((lv.name, r.b))
             self.assertEqual((r.gems, r.accuracy), (3, 100), lv.name)
 
+    def test_crash_survives_music_restart_and_pause(self):
+        import pygame as p
+        from beat_runner_game.audio import Sound, SR
+
+        with patch.dict(os.environ, SDL_AUDIODRIVER="dummy"):
+            p.mixer.init(SR, -16, 2)
+            try:
+                player = Sound()
+                settings = {"Music": 7, "Effects": 8, "Sync ms": 0}
+                level = campaign(0)
+                player.play(level, 0, settings)
+                for _ in range(p.mixer.get_num_channels()):
+                    player.effects["jump"].play(loops=-1)
+                player.stop()
+                player.effect("death", settings)
+                player.play(level, 0, settings)
+                player.stop()
+                crash = player.effects["death"]
+                self.assertEqual(crash.get_num_channels(), 1)
+                # Check the final third still has energy above the bass range.
+                import numpy as np
+                samples = p.sndarray.array(crash)[:, 0].astype(float)
+                tail = samples[len(samples) * 2 // 3:]
+                spectrum = np.fft.rfft(tail)
+                spectrum[np.fft.rfftfreq(len(tail), 1 / SR) < 300] = 0
+                self.assertGreater(np.std(np.fft.irfft(spectrum)), 500)
+                p.time.wait(300)
+                self.assertEqual(crash.get_num_channels(), 1)
+                p.time.wait(150)
+                self.assertEqual(crash.get_num_channels(), 0)
+            finally:
+                p.mixer.quit()
+
     def test_music(self):
         from unittest.mock import patch
         import pygame as p

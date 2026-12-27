@@ -87,14 +87,24 @@ Run `python3 -m unittest -v test_beat_runner`. Tests use simulated controls, tem
 
 ## Build and publish
 
-Use Python 3.12. On this Linux host the release script can reuse the local Apex Rush tools. For a fresh installation use a virtual environment and run:
+Use Python 3.12. On a configured Linux laptop, run `python3 release_beat_runner.py` from the repository root with the system interpreter. The shared tool directory is `.venv/game-release/`. It holds Python packages in `linux/`, Windows Python in `windows/`, and the optional publishing utility in `butler/`. Only tools belong here. Beat Runner keeps its web template cache in `build/beat-runner/web-cache/` and its releases in `dist/beat-runner/`.
+
+For a fresh Linux installation with system Wine, install the host tools with
+
+```sh
+python3 -m pip install --target .venv/game-release/linux pygame-ce==2.5.8 pyinstaller==6.16.0 pygbag==0.9.3
+```
+
+On an older desktop with a separate tool directory, copy its `linux/`, `python/`, and `butler/` tool directories into `.venv/game-release/` if present. For a bundled Wine installation, keep `usr/`, `tools/`, and `prefix/` together there as well. Leave existing game installations in place. The shared directory is ignored by Git and must be configured on each machine.
+
+Alternatively, activate a Python virtual environment and run
 
 ```sh
 python3 -m pip install pygame-ce==2.5.8 pyinstaller==6.16.0 pygbag==0.9.3
 python3 release_beat_runner.py
 ```
 
-Linux builds Web, Windows and Linux. For Windows cross-builds install Wine and Windows Python 3.12 x64 with pygame-ce and PyInstaller, then set `WINE_PYTHON` to its python.exe. Windows hosts build Web and Windows. Select a subset with `python3 release_beat_runner.py Web Linux`.
+Linux builds Web, Windows and Linux. For Windows cross-builds install Wine and Windows Python 3.12 x64 with pygame-ce and PyInstaller, then put the Windows Python installation in `.venv/game-release/windows/` or set `WINE_PYTHON` to its python.exe. Windows hosts build Web and Windows. Select a subset with `python3 release_beat_runner.py Web Linux`.
 
 The ZIPs and extracted builds live in `dist/beat-runner/`. To rebuild just the web version and preview it locally, run
 
