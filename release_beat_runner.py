@@ -178,13 +178,7 @@ asyncio.run(main())
     platform.window.gameLoading("Starting Pygame...")
 
 """ + html[end:]
-    startup = web_startup("Beat Runner", """
-    // Hardware hints are optional. A failed start also gets a lighter retry.
-    window.beatLowPower = navigator.hardwareConcurrency <= 4 || navigator.deviceMemory <= 4
-    try {
-        if (sessionStorage.getItem(key)) window.beatLowPower = true
-    } catch {}
-""")
+    startup = web_startup("Beat Runner")
     # Start drawing immediately, even when the browser suspends audio.
     gate = html.index("    if not platform.window.MM.UME:")
     resume = html.index("    # start async top level machinery", gate)

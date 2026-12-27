@@ -20,7 +20,7 @@
     const status = document.getElementById("startup-status")
     const retry = document.getElementById("startup-retry")
     const key = "@SLUG@.startup-retry." + location.pathname
-@HARDWARE_HINTS@    let timer, reload, bridgeSince
+    let timer, reload, bridgeSince
     function clearRetry() {
         try { sessionStorage.removeItem(key) } catch {}
     }

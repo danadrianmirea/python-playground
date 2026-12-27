@@ -66,7 +66,6 @@ def record_key(i, mode="Campaign"):
 if WEB:
     MAIN.remove("Quit")
     OPTIONS.pop("Fullscreen")
-    OPTIONS["Low power"] = int(bool(platform.window.beatLowPower))
 
 
 class Game:
@@ -93,8 +92,8 @@ class Game:
             except ValueError:
                 self.savepath.rename(self.savepath.with_suffix(".bad"))
         self.settings = self.profile["settings"] = {
-            **OPTIONS,
-            **self.profile["settings"],
+            key: self.profile["settings"].get(key, default)
+            for key, default in OPTIONS.items()
         }
         self.display()
         self.audio = Sound()
@@ -170,14 +169,10 @@ class Game:
             if self.window_size(p.display.get_desktop_sizes()[0]) != CANVAS:
                 self.desktop_window.maximize()
 
-    @property
-    def motion(self):
-        return self.settings["Motion"] and not self.settings.get("Low power")
-
     def resize_web(self):
         win = platform.window
         units = min(int(win.innerWidth) // 16, int(win.innerHeight) // 9)
-        units = 60 if self.settings["Low power"] else max(60, min(120, units))
+        units = max(60, min(120, units))
         size = (16 * units, 9 * units)
         if hasattr(self, "window") and self.window.get_size() == size:
             return
@@ -270,14 +265,14 @@ class Game:
     def preload_menu_track(self):
         # Let any transfer already in progress finish. Only queue another
         # while on the main menu, trying failed tracks once per visit.
-        if self.page != "Main menu" or self.downloads or self.settings.get("Low power"):
+        if self.page != "Main menu" or self.downloads:
             return
         for index in self.menu_tracks:
             if self.cache_track(music_path(index)) is not None:
                 break
 
     def prefetch_next(self, index):
-        if not self.settings.get("Low power") and index + 1 < len(TRACKS):
+        if index + 1 < len(TRACKS):
             self.cache_track(music_path(index + 1))
 
     def cache_track(self, path):
@@ -409,8 +404,6 @@ class Game:
             a[item] = (a[item] + d) % 11
         else:
             a[item] = 1 - a[item]
-        if item == "Low power":
-            self.resize_web()
         if item == "Fullscreen":
             self.display()
         if item == "Music" and self.audio.channels:
@@ -594,7 +587,7 @@ class Game:
             self.preview = None
         self.time += dt
         self.timer += dt
-        if self.page == "Results" and self.motion and self.timer < 0.35:
+        if self.page == "Results" and self.settings["Motion"] and self.timer < 0.35:
             dt *= 0.4
         for a in self.dust:
             a[0] += a[2] * dt
@@ -664,7 +657,7 @@ class Game:
         page = self.page
         if page in ("Playing", "Countdown", "Paused", "Results"):
             world(self, s)
-            if page == "Results" and self.won and self.motion:
+            if page == "Results" and self.won and self.settings["Motion"]:
                 for i in range(70):
                     D.rect(
                         s,
@@ -702,7 +695,7 @@ class Game:
             s.blit(cover, (0, 0))
         else:
             b = self.time * 1.6
-            scenery(s, b, CYAN, 0, self.motion, True)
+            scenery(s, b, CYAN, 0, self.settings["Motion"], True)
             for i in range(2):
                 x = (i * 700 + 473 - b * 175) % 1400 - 200
                 D.polygon(s, RED, [(x, 511), (x + 18, 469), (x + 36, 511)])

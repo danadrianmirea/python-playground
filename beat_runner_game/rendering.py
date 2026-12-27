@@ -360,7 +360,7 @@ def world(g, s):
     r = g.run
     lv = r.lv
     b = r.b
-    fx = g.settings["Motion"] and not g.settings.get("Low power")
+    fx = g.settings["Motion"]
     local = r.nearby()
     c = g.accent
     if int(b // 32) % 2:

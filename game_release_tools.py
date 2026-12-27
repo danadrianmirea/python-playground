@@ -58,10 +58,9 @@ def desktop_runner(stage, windows):
     return run
 
 
-def web_startup(title, hardware_hints=""):
+def web_startup(title):
     """Build the inline loader with a separate retry key for each game."""
     template = Path(__file__).with_name("game_web_startup.html").read_text(encoding="utf-8")
     return (template.replace("@TITLE@", title.upper())
             .replace("@GAME@", title)
-            .replace("@SLUG@", title.lower().replace(" ", "-"))
-            .replace("@HARDWARE_HINTS@", hardware_hints))
+            .replace("@SLUG@", title.lower().replace(" ", "-")))
