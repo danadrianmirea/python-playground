@@ -512,6 +512,7 @@ class Game:
 
     def show_title(self):
         self.state = TITLE
+        self.menu_tracks = iter(SONGS[1:])
         self.menu.selected = 0
         if pygame.mixer.get_init():
             pygame.mixer.music.load(str(ASSETS / SONGS[0].filename))
@@ -741,6 +742,7 @@ class Game:
             pygame.mixer.music.stop()
             pygame.mixer.music.unload()
         self.state = LEVEL_SELECT
+        self.menu_tracks = iter(SONGS[1:])
         self.level_menu.focus = 0
         self.level_menu.refresh()
 
@@ -948,10 +950,18 @@ class Game:
         img = font.render(text, True, color)
         self.screen.blit(img, (cx - img.get_width() // 2, cy - img.get_height() // 2))
 
+    def preload_menu_track(self):
+        menu = self.level_menu
+        if self.state not in self.menus or menu.pending_play or menu.downloads:
+            return
+        # The title track is bundled. Scan once per menu visit, skipping
+        # cached tracks and leaving a second download slot for selections.
+        for song in self.menu_tracks:
+            if not menu.cache_track(song) and menu.downloads:
+                break
+
     # -- main loop ----------------------------------------------------------
     async def run(self):
-        if WEB and len(SONGS) > 1:
-            self.level_menu.cache_track(SONGS[1])
         running = True
         while running:
             dt = min(self.clock.tick(0 if WEB else FPS) / 1000.0, 0.05)
@@ -1032,6 +1042,8 @@ class Game:
                 self.start_game()
             self.update(dt)
             self.draw()
+            if WEB:
+                self.preload_menu_track()
             await asyncio.sleep(0)
         pygame.quit()
 
