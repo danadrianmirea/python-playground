@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Daily GitHub commit contributions for the last 30 UTC dates."""
+from datetime import datetime, timezone, timedelta
+import json, os, shutil, subprocess, sys
+from collections import Counter
+
+query = """
+query($from: DateTime!, $to: DateTime!) {
+  viewer {
+    login
+    contributionsCollection(from:$from, to:$to) {
+      totalCommitContributions
+      commitContributionsByRepository(maxRepositories:100) {
+        contributions(first:100) { nodes { occurredAt commitCount } }
+      }
+    }
+  }
+}
+"""
+def fetch(start, now):
+    if subprocess.run(['gh','auth','status','--hostname','github.com'],
+                      capture_output=True).returncode:
+        if not sys.stdin.isatty():
+            sys.exit('Run gh auth login first.')
+        subprocess.run(['gh','auth','login','--hostname','github.com','--web','--git-protocol','https'],check=True)
+    data = subprocess.check_output(['gh','api','--hostname','github.com','graphql',
+            '-f','query='+query,'-f',f'from={start}T00:00:00Z','-f','to='+now.isoformat()])
+    viewer = json.loads(data)['data']['viewer']
+    stats = viewer['contributionsCollection']
+    counts = Counter()
+    for repo in stats['commitContributionsByRepository']:
+        for node in repo['contributions']['nodes']:
+            counts[node['occurredAt'][:10]] += node['commitCount']
+    if sum(counts.values()) != stats['totalCommitContributions']:
+        print('Warning: GitHub returned incomplete daily data.',file=sys.stderr)
+    return viewer['login'], counts
+
+def main():
+    now = datetime.now(timezone.utc)
+    days = [now.date()-timedelta(days=i) for i in reversed(range(30))]
+    if sys.argv[1:] == ['--demo']:
+        login, counts = 'sample data', {str(d): i*i%13 if i%4 else 0 for i,d in enumerate(days)}
+    elif sys.argv[1:]:
+        sys.exit('Usage: gh-days [--demo]')
+    else:
+        login, counts = fetch(days[0],now)
+    values = [counts[str(d)] for d in days]
+    width = max(1,min(48,shutil.get_terminal_size().columns-21))
+    peak = max(values)
+    color = sys.stdout.isatty() and 'NO_COLOR' not in os.environ
+    def paint(s,code):
+        return f'\033[{code}m{s}\033[0m' if color else s
+    print(paint(f'\n  GitHub  /  {login}', '1;36'))
+    print('  Commit contributions · 30 days · UTC')
+    print(f'  {sum(values)} commits · {sum(map(bool,values))} active days · peak {peak}\n')
+    for day,n in zip(days,values):
+        label = day.strftime('%a %d %b')
+        today = day == days[-1]
+        bar = '█'*max(1,round(width*n/peak)) if n else '·'
+        print(('› ' if today else '  ')+paint(label,'1;36' if today else '0')+
+              f' {n:4}  '+paint(bar,'32' if n else '90'))
+    print('  › Today so far\n')
+
+if __name__ == '__main__':
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)
+    except KeyboardInterrupt:
+        sys.exit(130)
