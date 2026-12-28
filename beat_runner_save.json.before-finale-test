@@ -1,0 +1,79 @@
+{
+  "records": {
+    "3": {
+      "attempts": 1,
+      "progress": 100,
+      "score": 232250,
+      "combo": 103,
+      "clear": true,
+      "accuracy": 84.2,
+      "gems": 3,
+      "stars": 2
+    },
+    "10": {
+      "attempts": 2,
+      "progress": 100,
+      "score": 232000,
+      "combo": 102,
+      "clear": true,
+      "accuracy": 84.1,
+      "gems": 3,
+      "stars": 2
+    },
+    "11": {
+      "attempts": 1,
+      "progress": 100,
+      "score": 231500,
+      "combo": 60,
+      "clear": true,
+      "accuracy": 85.1,
+      "gems": 3,
+      "stars": 2
+    },
+    "4": {
+      "attempts": 1,
+      "progress": 100,
+      "score": 180500,
+      "combo": 50,
+      "clear": true,
+      "accuracy": 85.0,
+      "gems": 3,
+      "stars": 2
+    },
+    "12": {
+      "attempts": 2,
+      "progress": 100,
+      "score": 180250,
+      "combo": 52,
+      "clear": true,
+      "accuracy": 83.7,
+      "gems": 3,
+      "stars": 2
+    },
+    "13": {
+      "attempts": 4,
+      "progress": 100,
+      "score": 254000,
+      "combo": 107,
+      "clear": true,
+      "accuracy": 87.4,
+      "gems": 3,
+      "stars": 2
+    },
+    "5": {
+      "attempts": 10,
+      "progress": 67,
+      "score": 172000,
+      "combo": 75
+    }
+  },
+  "settings": {
+    "Music": 7,
+    "Effects": 6,
+    "Motion": 1,
+    "Metronome": 1,
+    "Auto retry": 0,
+    "Fullscreen": 0,
+    "Sync ms": 0
+  }
+}

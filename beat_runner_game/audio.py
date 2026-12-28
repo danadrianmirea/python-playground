@@ -29,6 +29,7 @@ class Sound:
         self.crash_channel = pg.mixer.Channel(2)
         self.channels_per_frame = pg.mixer.get_init()[2]
         self.effects["clear"] = self.make_clear()
+        self.effects["victory"] = self.make_clear(victory=True)
         self.effects["death"] = self.make_crash()
         for name,f in [("jump",480),("gem",940)]:
             count=int(SR*.11)
@@ -43,13 +44,17 @@ class Sound:
         self.effects["countdown"] = self.make_countdown(CHECKPOINT_COUNTDOWN)
         self.effects["resume"] = self.make_countdown(PAUSE_COUNTDOWN)
 
-    def make_clear(self):
+    def make_clear(self, victory=False):
         rate = pg.mixer.get_init()[0]
         # Three rising bell strikes and a sustained octave to finish.
-        mix = [0.0] * round(rate * 1.15)
-        for start, freq in zip((0, .12, .24, .40), (523.25, 659.25, 784, 1046.5)):
+        strikes = zip((0, .12, .24, .40), (523.25, 659.25, 784, 1046.5))
+        if victory:
+            strikes = [(0, 392), (.14, 523.25), (.28, 659.25), (.48, 880), (.72, 784),
+                       (1, 261.63), (1, 659.25), (1, 1046.5), (1.22, 1568)]
+        mix = [0.0] * round(rate * (2.8 if victory else 1.15))
+        for start, freq in strikes:
             offset = round(rate * start)
-            for i in range(len(mix) - offset):
+            for i in range(min(len(mix) - offset, round(rate * 1.6))):
                 t = i / rate
                 angle = tau * freq * t
                 bell = sin(angle) + .22 * sin(2 * angle) * exp(-12 * t)
@@ -57,7 +62,7 @@ class Sound:
         pcm = array("h")
         for i, value in enumerate(mix):
             fade = min(1, (len(mix) - i) / (.05 * rate))
-            pcm.extend([int(11800 * value * fade)] * self.channels_per_frame)
+            pcm.extend([int((7600 if victory else 11800) * value * fade)] * self.channels_per_frame)
         return pg.mixer.Sound(buffer=pcm.tobytes())
 
     def continue_track(self, settings):
@@ -150,8 +155,9 @@ class Sound:
 
     def stop(self):
         self.end_preview()
-        if "clear" in self.effects:
-            self.effects["clear"].stop()
+        for cue in ("clear", "victory"):
+            if cue in self.effects:
+                self.effects[cue].stop()
         for c in self.channels:
             c.stop()
         self.channels = []

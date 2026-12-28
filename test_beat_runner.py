@@ -493,6 +493,24 @@ class CampaignTest(unittest.TestCase):
                 g.run.b = g.level.length
                 g.finish()
                 self.assertNotIn("Next track", g.choices())
+                self.assertIn("Restart level", g.choices())
+                g.launch("Campaign", campaign(len(TRACKS) - 1))
+                g.run.b = 16
+                g.advance_section()
+                g.run.b = g.level.length
+                with patch.object(g.audio, "effect") as effect:
+                    g.finish()
+                    effect.assert_called_once_with("victory", g.settings)
+                self.assertTrue(g.record(g.key)["clear"])
+                self.assertEqual(g.choices(), ["Main menu"])
+                key(p.K_r)
+                self.assertEqual(g.page, "Victory")
+                g.draw()
+                self.assertEqual(len(g.buttons), 1)
+                g.event(p.event.Event(p.MOUSEBUTTONDOWN, button=1, pos=button_position(0)))
+                self.assertEqual(g.page, "Main menu")
+                g = Game(Path(d))
+                self.assertEqual(g.cleared, 2)
                 g.launch("Practice", campaign(1))
                 g.run.b = 16
                 g.advance_section()
@@ -502,7 +520,7 @@ class CampaignTest(unittest.TestCase):
                 key(p.K_SPACE)
                 self.assertEqual((g.mode, g.level.index), ("Practice", 2))
                 self.assertIsNone(g.checkpoint)
-                self.assertEqual(g.cleared, 1)
+                self.assertEqual(g.cleared, 2)
                 g.launch("Practice", campaign(0))
                 g.run.b = 8
                 g.advance_section()

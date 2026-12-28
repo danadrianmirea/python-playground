@@ -534,3 +534,50 @@ def clear_banner(s, stars, elapsed, motion):
         D.polygon(s, GOLD if earned else INK, points)
         if not earned:
             D.polygon(s, MUTED, points, 2)
+
+
+def victory_screen(s, elapsed, motion, cleared, stars, tracks):
+    cx = W // 2
+    t = elapsed if motion else 0
+    s.fill(INK)
+    glow(s, VIOLET, cx, 150, 440)
+    # Stagger the fireworks down both sides, leaving the title clear.
+    for i, color in enumerate((GOLD, CYAN, RED, VIOLET, CYAN, GOLD)):
+        x = (182, 970, 95, 1060, 205, 948)[i]
+        y = (145, 130, 340, 325, 505, 485)[i]
+        age = (t + .45 - i * .4) % 2.4 if motion else .55
+        if age >= 1.4:
+            continue
+        for j in range(24):
+            a = j * pi / 12 + i
+            r = (90 + 45 * (j % 2)) * (1 - (1 - age / 1.4) ** 3)
+            dx, dy = cos(a), sin(a)
+            end = (x + dx * r, y + dy * r + 52 * age ** 2)
+            tail = 18 * (1 - age / 1.4)
+            D.line(s, tint(color, 1 - age / 1.4),
+                   (end[0] - dx * tail, end[1] - dy * tail), end, 3)
+
+    # Gold cup with a star cut into the bowl.
+    glow(s, GOLD, cx, 142, 165)
+    for side in (-1, 1):
+        D.circle(s, GOLD, (cx + side * 52, 124), 33, 9)
+    D.rect(s, GOLD, (cx - 9, 164, 18, 40))
+    D.rect(s, GOLD, (cx - 45, 196, 90, 12), border_radius=5)
+    D.circle(s, GOLD, (cx, 124), 56)
+    D.rect(s, GOLD, (cx - 56, 68, 112, 58))
+    D.rect(s, WHITE, (cx - 61, 64, 122, 8), border_radius=4)
+    star = []
+    for j in range(10):
+        radius = (27 + 2 * sin(t * 5)) * (1 if j % 2 == 0 else .46)
+        star.append((cx + radius * sin(j * pi / 5), 128 - radius * cos(j * pi / 5)))
+    D.polygon(s, INK, star)
+
+    text(s, "CONGRATULATIONS!", cx, 259, 28, CYAN, "centerx", hero=True)
+    text(s, "CAMPAIGN COMPLETE", cx, 330, 66, GOLD, "centerx", hero=True)
+    text(s, "You beat Beat Runner!", cx, 398, 32, WHITE, "centerx")
+    text(s, f"{cleared} tracks cleared     •     {stars} / {tracks * 3} stars",
+         cx, 452, 22, MUTED, "centerx")
+    button = p.Rect(cx - 160, 516, 320, 58)
+    D.rect(s, CYAN, button, border_radius=12)
+    text(s, "Return to main menu", cx, button.centery, 22, INK, "centerx")
+    return pixel_rect(button)

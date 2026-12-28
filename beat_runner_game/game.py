@@ -26,6 +26,7 @@ from .rendering import (
     font,
     world,
     clear_banner,
+    victory_screen,
     scenery,
 )
 from .score import SONGS
@@ -206,6 +207,12 @@ class Game:
         )
 
     @property
+    def campaign_stars(self):
+        return sum(
+            self.record(record_key(i)).get("stars", 0) for i in range(len(TRACKS))
+        )
+
+    @property
     def unlocked(self):
         # Old saves may contain clears beyond newly inserted levels.
         return min(
@@ -246,6 +253,8 @@ class Game:
             self.preload_menu_track()
 
     def choices(self):
+        if self.page == "Victory":
+            return ["Main menu"]
         if self.page == "Tracks":
             return [t[0] for t in TRACKS]
         if self.page == "Settings":
@@ -388,15 +397,20 @@ class Game:
         )
         for k, v in dict(progress=self.percent, score=r.score, combo=r.best).items():
             rec[k] = max(rec.get(k, 0), v)
+        victory = self.won and self.mode == "Campaign" and self.level.index == len(TRACKS) - 1
         if self.won:
-            self.audio.continue_track(self.settings)
-            self.audio.effect("clear", self.settings)
-            self.burst(64)
+            if victory:
+                self.audio.stop()
+                self.audio.effect("victory", self.settings)
+            else:
+                self.audio.continue_track(self.settings)
+                self.audio.effect("clear", self.settings)
+                self.burst(64)
             rec["clear"] = True
             rec["accuracy"] = max(rec.get("accuracy", 0), r.accuracy)
             rec["gems"] = max(rec.get("gems", 0), r.gems)
             rec["stars"] = 1 + int(rec["gems"] >= 3) + int(rec["accuracy"] >= 95)
-        self.menu("Results")
+        self.menu("Victory" if victory else "Results")
         self.save()
 
     def adjust(self, item, d):
@@ -660,6 +674,11 @@ class Game:
     def draw(self):
         s = self.s
         page = self.page
+        if page == "Victory":
+            self.buttons = [victory_screen(
+                s, self.timer, self.settings["Motion"], self.cleared, self.campaign_stars, len(TRACKS)
+            )]
+            return
         if page in ("Playing", "Countdown", "Paused", "Results"):
             world(self, s)
             if page == "Results" and self.won and self.settings["Motion"]:
@@ -713,9 +732,6 @@ class Game:
                 -min(1.5, t) * 240,
             )
         c = CYAN
-        stars = sum(
-            self.record(record_key(i)).get("stars", 0) for i in range(len(TRACKS))
-        )
         if page == "Main menu":
             D.rect(s, INK, (79, 332, 411, 44), border_radius=10)
             text(s, "01    /    R H Y T H M    A R C A D E", 90, 96, 16, c)
@@ -723,7 +739,7 @@ class Game:
             text(s, "RUNNER", 78, 266, 108, c, hero=True)
             text(
                 s,
-                f"{self.cleared} / {len(TRACKS)}   TRACKS CLEARED      •      {stars} / {3*len(TRACKS)}   STARS",
+                f"{self.cleared} / {len(TRACKS)}   TRACKS CLEARED      •      {self.campaign_stars} / {3*len(TRACKS)}   STARS",
                 91,
                 354,
                 16,
