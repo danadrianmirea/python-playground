@@ -516,3 +516,21 @@ def world(g, s):
         MUTED,
         "centerx",
     )
+
+
+def clear_banner(s, stars, elapsed, motion):
+    text(s, "CLEARED", 76, 146, 58, GOLD, hero=True)
+    for i in range(3):
+        age = elapsed - i * .12 if motion else 1
+        earned = i < stars and age >= 0
+        radius = 23
+        if earned and age < .24:
+            radius += 7 * sin(pi * age / .24)
+        points = []
+        for j in range(10):
+            angle = j * pi / 5
+            r = radius if j % 2 == 0 else radius * .46
+            points.append((401 + 59 * i + r * sin(angle), 145 - r * cos(angle)))
+        D.polygon(s, GOLD if earned else INK, points)
+        if not earned:
+            D.polygon(s, MUTED, points, 2)

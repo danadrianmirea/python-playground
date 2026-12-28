@@ -459,8 +459,18 @@ class CampaignTest(unittest.TestCase):
                 self.assertEqual((g.page, g.run.b), ("Countdown", 14))
                 g.update(1.0)
                 self.assertEqual(g.mode, "Campaign")
+                song = g.audio.channels[0].get_sound()
                 g.run.b = 176
+                with patch.object(g.audio, "effect", wraps=g.audio.effect) as effect:
+                    g.update(0.01)
+                    effect.assert_any_call("clear", g.settings)
+                self.assertEqual(len(g.audio.channels), 1)
+                self.assertIs(g.audio.channels[0].get_sound(), song)
+                g.audio.channels[0].stop()  # Simulate reaching the end of the song.
                 g.update(0.01)
+                self.assertTrue(g.audio.channels[0].get_busy())
+                self.assertEqual(len(g.audio.channels[0].get_sound().get_raw()),
+                                 g.audio.data[0].nbytes)
                 g.draw()
                 self.assertEqual(g.cleared, 1)
                 self.assertEqual(g.choices()[g.choice], "Next track")

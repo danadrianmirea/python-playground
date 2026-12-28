@@ -25,6 +25,7 @@ from .rendering import (
     text,
     font,
     world,
+    clear_banner,
     scenery,
 )
 from .score import SONGS
@@ -236,7 +237,7 @@ class Game:
         self.buttons = []
         self.page_start = 0
         self.timer = 0
-        if page == "Main menu" and not self.audio.channels:
+        if page == "Main menu" and (not self.audio.channels or self.audio.data):
             self.audio.play(campaign(0), 0, self.settings, menu=True)
         if WEB and page in PRELOAD_PAGES:
             # Campaign and Practice both use the Tracks page. Cached songs
@@ -367,9 +368,9 @@ class Game:
 
     def finish(self):
         r = self.run
-        self.audio.stop()
         self.won = not r.dead
         if r.dead:
+            self.audio.stop()
             self.audio.effect("death", self.settings)
             self.burst(42)
         rec = self.profile["records"][self.key]
@@ -388,7 +389,8 @@ class Game:
         for k, v in dict(progress=self.percent, score=r.score, combo=r.best).items():
             rec[k] = max(rec.get(k, 0), v)
         if self.won:
-            self.audio.effect("gem", self.settings)
+            self.audio.continue_track(self.settings)
+            self.audio.effect("clear", self.settings)
             self.burst(64)
             rec["clear"] = True
             rec["accuracy"] = max(rec.get("accuracy", 0), r.accuracy)
@@ -588,6 +590,8 @@ class Game:
             self.preview = None
         self.time += dt
         self.timer += dt
+        if self.page == "Results" and self.won:
+            self.audio.continue_track(self.settings)
         if self.page == "Results" and self.settings["Motion"] and self.timer < 0.35:
             dt *= 0.4
         for a in self.dust:
@@ -727,8 +731,11 @@ class Game:
         else:
             title = self.mode if page == "Tracks" else page
             if page == "Results":
-                title = "Cleared" if self.won else "Wrecked"
-            text(s, title.upper(), 76, 146, 48 if len(title) > 10 else 58, c, hero=True)
+                title = "Wrecked"
+            if page == "Results" and self.won:
+                clear_banner(s, self.record(self.key)["stars"], self.timer, self.settings["Motion"])
+            else:
+                text(s, title.upper(), 76, 146, 48 if len(title) > 10 else 58, c, hero=True)
             lines = []
             if page == "Tracks":
                 name, bpm, theme, color, _ = TRACKS[self.choice]
@@ -758,7 +765,7 @@ class Game:
                     rec = self.record(self.key)
                     lines += [
                         (
-                            f"Rank {self.rank}    /    {rec['stars']} stars"
+                            f"Rank {self.rank}    /    Best stars   {rec['stars']} of 3"
                             if self.won
                             else (
                                 "New best!"
