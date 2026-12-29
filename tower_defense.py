@@ -8,18 +8,22 @@ import sys
 import pygame
 from pygame.math import Vector2
 
+from emberhold_art import Art, stamp
+
 # ------------------------------------------------------------------ config --
 TILE = 48
 COLS, ROWS = 20, 15
 GRID_W, GRID_H = COLS * TILE, ROWS * TILE
 PANEL_W = 320
 WIDTH, HEIGHT = GRID_W + PANEL_W, GRID_H
+DEFAULT_RESOLUTION = (1920, 1080)
 FPS = 60
 
 
 DURATION = 600
 OPENING_DIFFICULTY_SECONDS = 90
 BOSS_TIME = 570
+BLESSING_DELAY = 0.6
 SAVE = Path(__file__).with_name("emberhold_xp.txt")
 SLOW_FACTOR = 0.45
 GOLD = (255, 195, 91)
@@ -30,27 +34,65 @@ RED = (255, 101, 114)
 INK = (17, 18, 30)
 draw = pygame.draw
 
-def generate_route():
+LAYOUTS = ("Twin lanes", "Fork", "Confluence", "Crossroads", "Trident", "Citadel")
+
+
+def generate_routes(style=None):
+    """Build complete routes. Shared tiles may be junctions or crossings."""
     pick = random.randint
-    style = random.choice(["Switchbacks", "Serpent", "Valley"])
-    if style == "Switchbacks":
-        points = [(-1, 2)]
-        for col in (pick(1,3), pick(6,8), pick(11,13), pick(16,18)):
-            points.extend([(col, points[-1][1]), (col, pick(11,13) if points[-1][1]<7 else pick(1,3))])
-        points.append((20, points[-1][1]))
-    elif style == "Serpent":
-        a,b,c = pick(1,3), pick(6,8), pick(10,11)
-        left,right = pick(1,3),pick(16,18)
-        points = [(-1,a),(right,a),(right,b),(left,b),(left,c),(20,c)]
+    style = style or random.choice(LAYOUTS)
+    top, bottom = pick(1, 2), pick(12, 13)
+    left, right = pick(2, 4), pick(15, 17)
+    mid = pick(6, 8)
+    if style == "Twin lanes":
+        # Separate Ember gates share the same life pool.
+        paths = [[(0,y),(left,y),(left,bend),(x,bend),(x,y),(right,y),
+                  (right,bend),(19,bend)]
+                 for y,bend,x in [(top,6,pick(8,11)),(bottom,8,pick(8,11))]]
+    elif style == "Fork":
+        # Both entrances feed both branches. Alternate entrances on each spawn.
+        split = pick(7, 9)
+        paths = [[(0, entry), (left, entry), (left, 7), (split, 7),
+                  (split, branch), (right, branch), (right, 7), (19, 7)]
+                 for a, b in [(top, bottom), (bottom, top)]
+                 for entry, branch in [(top, a), (bottom, b)]]
+    elif style == "Trident":
+        # Three approaches join a shared road to the eastern gate.
+        join = pick(12, 14)
+        paths = [[(0, y), (left, y), (left, bend), (8, bend), (8, y),
+                  (join, y), (join, 7), (19, 7)]
+                 for y, bend in [(top, 4), (bottom, 10)]]
+        bend = random.choice((6, 8))
+        paths.append([(0, 7), (6, 7), (6, bend),
+                      (10, bend), (10, 7), (join, 7), (19, 7)])
+    elif style == "Confluence":
+        x = pick(10,12)
+        paths = [[(0,y),(left,y),(left,bend),(x,bend),(x,y),(right,y),
+                  (right,7),(19,7)] for y,bend in [(top,5),(bottom,9)]]
+    elif style == "Crossroads":
+        x, y = pick(6,8), pick(11,13)
+        paths = [[(0,4),(left,4),(left,10),(right,10),(right,4),(19,4)],
+                 [(x,0),(x,top),(right+1,top),(right+1,mid),
+                  (left-1,mid),(left-1,bottom),(y,bottom),(y,14)]]
+    elif style == "Citadel":
+        # Opposing pairs spiral in from all four edges.
+        x = pick(9,10)
+        west = [(0,top),(x-3,top),(x-3,5),(left,5),(left,7),(x,7)]
+        north = [(right,0),(right,5),(x+3,5),(x+3,top),(x,top),(x,7)]
+        paths = [west, north] + [[(2*x-a,14-b) for a,b in path]
+                                 for path in (west,north)]
+        paths[2][0] = (19,14-top)
     else:
-        a,b,c = pick(1,3),pick(6,8),pick(10,11)
-        x,y,z = pick(2,4),pick(9,11),pick(15,17)
-        points = [(-1,a),(x,a),(x,b),(y,b),(y,a),(z,a),(z,c),(x,c),(x,14),(20,14)]
-    if random.getrandbits(1):
-        points = [(x,14-y) for x,y in points]
-    if random.getrandbits(1):
-        points = [(19-x,y) for x,y in reversed(points)]
-    return style, points
+        raise ValueError(style)
+    if len({path[0] for path in paths}) < 2:
+        raise ValueError(f"{style} requires at least two entrances")
+    flip_x, flip_y = random.getrandbits(1), random.getrandbits(1)
+    return style, [[(19-x if flip_x else x, 14-y if flip_y else y)
+                    for x,y in path] for path in paths]
+
+
+def route_length(route):
+    return sum(a.distance_to(b) for a, b in zip(route, route[1:]))
 
 
 def tile_center(tile):
@@ -108,14 +150,23 @@ class Enemy(pygame.sprite.Sprite):
         stats = ENEMY_TYPES[kind]
         self.kind = kind
         progress = elapsed / DURATION
-        scale = 1 if kind == "boss" else 1 + 2.6 * min(1, progress * 5) + 33 * progress ** 1.7
+        scale = 1
+        if kind != "boss":
+            # Keep the first blessing accessible, then ramp up as powers accumulate.
+            ramp = min(1, max(0, elapsed - OPENING_DIFFICULTY_SECONDS) / 90)
+            scale = 1 + 2.6 * min(1, progress * 5) + 33 * progress ** 1.7
+            scale *= 1 + .55 * ramp + .55 * progress
         self.max_hp = self.hp = stats["hp"] * scale
         self.base_speed = stats["speed"] * (1 + 0.6 * progress)
         self.reward = stats["reward"] // 2
         self.radius = stats["radius"]
         self.color = stats["color"]
+        self.route_length = route_length(route)
         if kind == "boss":
-            self.base_speed = sum(a.distance_to(b) for a,b in zip(route, route[1:])) / 30
+            self.base_speed = self.route_length / 30
+        else:
+            # Short lanes still need enough time for a player to respond.
+            self.base_speed *= max(.55, min(1.15, self.route_length / (48*TILE)))
         self.escape_cost = stats["escape"]
 
         self.route = route
@@ -124,11 +175,16 @@ class Enemy(pygame.sprite.Sprite):
         self.distance_traveled = 0.0
         self.slow_timer = 0.0
         self.slow_factor = 1.0
+        self.blade_ready = 0
         self.escaped = False
 
         self.image = pygame.Surface((2, 2))
         self.rect = self.image.get_rect(
             center=(int(self.pos.x), int(self.pos.y)))
+
+    @property
+    def remaining(self):
+        return self.route_length - self.distance_traveled
 
     def apply_slow(self, duration, factor):
         if self.kind in ("wing", "boss"):
@@ -195,9 +251,10 @@ class Projectile(pygame.sprite.Sprite):
 
 
 class Effect:
-    """Short-lived expanding ring, used for impacts and kills."""
+    """Visual impact, independent of combat damage."""
 
-    def __init__(self, pos, radius, color, duration=0.35):
+    def __init__(self, pos, radius, color, duration=0.35, kind=None):
+        self.kind = kind
         self.pos = Vector2(pos)
         self.radius = radius
         self.color = color
@@ -207,14 +264,6 @@ class Effect:
     def update(self, dt):
         self.time -= dt
 
-    def draw(self, screen):
-        t = max(0.0, self.time / self.duration)
-        grow = 1.0 - t
-        r = max(2, int(self.radius * (0.35 + 0.9 * grow)))
-        col = tuple(int(c * (0.35 + 0.65 * t)) for c in self.color)
-        pygame.draw.circle(screen, col,
-                           (int(self.pos.x), int(self.pos.y)), r, 2)
-
 
 class Tower:
     def __init__(self, kind, tile, buffs):
@@ -222,7 +271,6 @@ class Tower:
         self.kind = kind
         self.tile = tile
         self.level = 1
-        self.invested = TOWER_TYPES[kind]["cost"]
         self.cool = 0.0
         self.angle = -math.pi / 2
         self.pos = tile_center(tile)
@@ -259,22 +307,18 @@ class Tower:
             return None
         return int(TOWER_TYPES[self.kind]["cost"] * 0.8 * self.level)
 
-    @property
-    def sell_value(self):
-        return int(self.invested * 0.6)
-
     def find_target(self, enemies):
-        """Pick the enemy furthest along the path within range."""
+        """Prioritize the boss, then the shortest distance to any Ember."""
         best = None
-        best_progress = -1.0
+        closest = math.inf
         for enemy in enemies:
             if enemy.hp <= 0 or enemy.escaped:
                 continue
             if self.pos.distance_to(enemy.pos) <= self.range + enemy.radius:
                 if enemy.kind == "boss":
                     return enemy
-                if enemy.distance_traveled > best_progress:
-                    best_progress = enemy.distance_traveled
+                if enemy.remaining < closest:
+                    closest = enemy.remaining
                     best = enemy
         return best
 
@@ -308,12 +352,33 @@ TRAINING = {
 }
 UNITS = {**TOWER_TYPES, "wisp": WISP}
 TRAITS = {
-    "damage": ("Damage", .35, "+35% base damage"),
-    "cooldown": ("Attack speed", .3, "+30% base fire rate"),
-    "range": ("Reach", 28, "+28 px attack range"),
-    "splash": ("Blast radius", 26, "+26 px splash radius"),
-    "slow": ("Chill", .8, "+0.8 s slow on hit"),
+    "damage": ("Damage", .8, "+80% base damage"),
+    "cooldown": ("Attack speed", .7, "+70% base fire rate"),
+    "range": ("Reach", 65, "+65 px attack range"),
+    "splash": ("Blast radius", 55, "+55 px splash radius"),
+    "slow": ("Chill", 2, "+2 s slow on hit"),
 }
+
+# Each rank replaces the previous one. These attacks never use permanent XP.
+POWERS = {
+    "orbit": ("Sun blades", GOLD, [
+        "3 blades circle the Keeper", "5 blades spin faster",
+        "7 blades deal double damage", "A second ring spins in reverse"]),
+    "arc": ("Storm link", (192, 154, 255), [
+        "Lightning jumps to 4 foes", "Chain through 7 foes",
+        "Double the bolt damage", "Bolts strike twice as often"]),
+    "nova": ("Winter pulse", ICE, [
+        "Blast and chill nearby foes", "Wider, stronger pulses",
+        "Pulse twice as often", "Shatter chilled foes for 3x"]),
+    "meteor": ("Starfall", (255, 130, 77), [
+        "Bombard the largest pack", "Larger blasts hit harder",
+        "Double the impact damage", "Meteors fall twice as often"]),
+    "hunt": ("Soul seekers", (113, 241, 178), [
+        "2 spirits hunt the leaders", "Send 4 spirits per volley",
+        "Spirits explode on impact", "8 spirits swarm the road"]),
+}
+POWER_LIMIT = 3
+STAT_LIMITS = {"damage": math.inf, "cooldown": 8, "range": 360, "slow": 5, "splash": 180}
 
 
 def sound_effects():
@@ -371,6 +436,8 @@ class Game:
 
     def __init__(self, screen):
         self.screen = screen
+        self.art = Art()
+        self.mouse_pos = (-1, -1)
         self.fonts = {}
         self.sounds = sound_effects()
         self.muted = False
@@ -461,7 +528,6 @@ class Game:
         self.label(action, 116, 491, 28, INK)
         self.label("ENTER", 503, 494, 21, INK)
         self.label("Esc    Main menu", 94, 562, 22, MUTED)
-        pygame.display.flip()
 
     def purchase(self, stat):
         level = self.training[stat]
@@ -564,17 +630,19 @@ class Game:
             self.label(price, box.right-80, box.centery, 26, GOLD if self.available >= cost else MUTED, True)
         error = "Cannot read upgrades" if self.training_error else self.menu_error
         self.label(error or "Up / Down to select     Enter to confirm     M for sound", 66, 672, 21, RED if error else TEXT)
-        pygame.display.flip()
 
     def reset(self):
         try:
             self.legacy = max(0, int(SAVE.read_text()))
         except (ValueError, OSError):
             self.legacy = 0
-        self.style, points = generate_route()
-        self.path = build_path_tiles(points)
-        self.route = list(map(tile_center, points))
-        self.background = self.landscape()
+        self.style, paths = generate_routes()
+        self.path = set().union(*(build_path_tiles(path) for path in paths))
+        self.routes = [list(map(tile_center, path)) for path in paths]
+        self.entries = [tile_center(tile) for tile in dict.fromkeys(path[0] for path in paths)]
+        self.gates = [tile_center(tile) for tile in dict.fromkeys(path[-1] for path in paths)]
+        self.spawn_count = 0
+        self.art.terrain((GRID_W, GRID_H), TILE, self.routes, self.path)
         self.buffs = {k: dict(damage=1, cooldown=1, range=0,
                               splash=0, slow=0) for k in UNITS}
         spirit = self.buffs["wisp"]
@@ -582,16 +650,23 @@ class Game:
             spirit[stat] = self.training[stat] * TRAINING[stat][1]
         spirit["cooldown"] += self.training["cooldown"] * TRAINING["cooldown"][1] * WISP["cooldown"]
         self.fire_timer = 0
+        self.powers = {}
+        self.next_cast = {}
+        self.bolts = []
+        self.meteors = []
         self.options = []
+        self.blessing_ready_at = 0
         self.state = "playing"
         self.elapsed = self.spawn = self.animation = 0
         self.lives = 10
         self.gold = 225
         self.xp = self.earned = self.level = 0
         self.wisp = Vector2(480, 360)
+        if any(self.wisp.distance_to(gate) < TILE for gate in self.gates):
+            self.wisp.y -= TILE * 1.5
         self.goal = self.wisp.copy()
         self.trail = []
-        self.pending = self.selected = self.build = self.boss = None
+        self.pending = self.build = self.boss = None
         self.enemies = pygame.sprite.Group()
         self.projectiles = pygame.sprite.Group()
         self.towers = {}
@@ -609,17 +684,18 @@ class Game:
 
     @property
     def needed(self):
-        return 8 + self.level * 3
+        return 1 + self.level * 4 + max(0, self.level - 7) * 7
 
     def summon(self):
         # Stretch the old 1:30–10:00 difficulty curve across the full siege.
         t = OPENING_DIFFICULTY_SECONDS + self.elapsed * (1 - OPENING_DIFFICULTY_SECONDS / DURATION)
-        kinds = ["grunt"]
-        for start, kind in [(8, "runner"), (23, "tank"), (55, "wing"), (85, "brute")]:
-            if t >= start:
-                kinds.append(kind)
-        kind = random.choices(kinds, [40, 23, 13, 16, 8][:len(kinds)])[0]
-        self.enemies.add(Enemy(kind, t, self.route))
+        kinds = ["grunt", "runner", "tank", "wing", "brute"]
+        # Shift the mix towards heavy enemies after the opening minute.
+        pressure = max(0, min(1, (self.elapsed - 60) / 240))
+        kind = random.choices(kinds, [40 - 12*pressure, 23, 13 + 4*pressure, 16, 8 + 8*pressure])[0]
+        route = self.routes[self.spawn_count % len(self.routes)]
+        self.spawn_count += 1
+        self.enemies.add(Enemy(kind, t, route))
         self.spawn += 1 / (1.05 + 3.2 * t / DURATION)
 
     def travel(self, dt):
@@ -631,11 +707,10 @@ class Game:
             if kind == "upgrade":
                 tower = self.towers[tile]
                 cost = tower.upgrade_cost
-                tower.invested += cost
                 tower.level += 1
             else:
                 tower = Tower(kind, tile, self.buffs[kind])
-                cost = tower.invested
+                cost = TOWER_TYPES[kind]["cost"]
                 self.towers[tile] = tower
             self.gold -= cost
             self.play("build")
@@ -649,6 +724,106 @@ class Game:
     @property
     def fire_damage(self):
         return (WISP["damage"] + self.training["damage"] * TRAINING["damage"][1]) * self.buffs["wisp"]["damage"]
+
+    def roll_blessings(self):
+        # The opening kill always offers three different weapons. Later rolls
+        # reserve a slot for a weapon already owned and one for a regular stat.
+        new = [(k, "power") for k in POWERS if k not in self.powers]
+        if not self.powers:
+            return random.sample(new, 3)
+        if len(self.powers) >= POWER_LIMIT:
+            new = []
+        upgrades = [(k, "power") for k, n in self.powers.items() if n < len(POWERS[k][2])]
+        stats = [(k, stat) for k, unit in UNITS.items() for stat in TRAITS
+                 if (k == "wisp" or unit[stat]) and self.buffs[k][stat] < STAT_LIMITS[stat]]
+        picks = [random.choice(stats)]
+        if upgrades and (self.level < 4 or random.random() < .72):
+            picks.append(random.choice(upgrades))
+        if new and (not upgrades or random.random() < .65):
+            picks.append(random.choice(new))
+        pool = [item for item in stats + new + upgrades if item not in picks]
+        picks.extend(random.sample(pool, 3-len(picks)))
+        random.shuffle(picks)
+        return picks
+
+    def blades(self):
+        rank = self.powers.get("orbit", 0)
+        if not rank:
+            return
+        count = min(7, 1 + rank*2)
+        rings = [(82, 2.8 if rank == 1 else 4.2)]
+        if rank == 4:
+            rings.append((143, -3.2))
+        for radius, speed in rings:
+            for i in range(count):
+                angle = self.elapsed*speed + i*math.tau/count
+                yield self.wisp + Vector2(radius, 0).rotate_rad(angle), angle
+
+    def attack_powers(self, dt):
+        self.bolts = [(path, life-dt) for path, life in self.bolts if life > dt]
+        for pos, delay, damage, radius in self.meteors:
+            if delay <= dt:
+                self.play("blast")
+                self.effects.append(Effect(pos, radius, POWERS["meteor"][1], .45, "meteor"))
+                for e in self.enemies:
+                    if not e.escaped and e.pos.distance_to(pos) <= radius+e.radius:
+                        e.hp -= damage
+        self.meteors = [(p, d-dt, hit, r) for p,d,hit,r in self.meteors if d > dt]
+        for kind, rank in self.powers.items():
+            color = POWERS[kind][1]
+            if kind == "orbit":
+                centers = list(self.blades())
+                for e in self.enemies:
+                    if e.escaped or e.hp <= 0 or self.elapsed < e.blade_ready:
+                        continue
+                    if any(e.pos.distance_to(p) <= 17+e.radius for p, _ in centers):
+                        e.hp -= 145 if rank < 3 else 290
+                        e.blade_ready = self.elapsed + .32
+                        self.effects.append(Effect(e.pos, 15, color, .15))
+                continue
+            if self.elapsed < self.next_cast[kind]:
+                continue
+            foes = [e for e in self.enemies if not e.escaped and e.hp > 0]
+            if not foes:
+                continue
+            if kind == "arc":
+                path = [self.wisp.copy()]
+                for i in range(4 if rank == 1 else 7):
+                    target = min(foes, key=lambda e: path[-1].distance_squared_to(e.pos), default=None)
+                    if not target or target.pos.distance_to(path[-1]) > (310 if i == 0 else 175):
+                        break
+                    path.append(target.pos.copy())
+                    target.hp -= 130 if rank < 3 else 260
+                    foes.remove(target)
+                if len(path) == 1:
+                    continue
+                self.bolts.append((path, .19))
+                cooldown = .6 if rank == 4 else 1.2
+            elif kind == "nova":
+                radius = 145 if rank == 1 else 215
+                targets = [e for e in foes if e.pos.distance_to(self.wisp) <= radius+e.radius]
+                if not targets:
+                    continue
+                for e in targets:
+                    damage = 135 if rank == 1 else 210
+                    e.hp -= damage * (3 if rank == 4 and e.slow_timer > 0 else 1)
+                    e.apply_slow(1.6, SLOW_FACTOR)
+                self.effects.append(Effect(self.wisp, radius, color, .45, "nova"))
+                cooldown = 1.15 if rank >= 3 else 2.3
+            elif kind == "meteor":
+                radius = 100 if rank == 1 else 145
+                target = max(foes, key=lambda e: sum(
+                    e.pos.distance_squared_to(other.pos) <= radius**2 for other in foes))
+                self.meteors.append((target.pos.copy(), .32, (420, 560, 1120, 1120)[rank-1], radius))
+                cooldown = 1.4 if rank == 4 else 2.8
+            elif kind == "hunt":
+                foes.sort(key=lambda e: e.remaining)
+                for i in range((2, 4, 4, 8)[rank-1]):
+                    origin = self.wisp + Vector2(26, 0).rotate(i*137)
+                    self.projectiles.add(Projectile(origin, foes[i % len(foes)], 830,
+                        185, color, 65 if rank >= 3 else 0, source=kind))
+                cooldown = 1.55
+            self.next_cast[kind] = self.elapsed + cooldown
 
     def fire(self, dt):
         self.fire_timer -= dt
@@ -677,11 +852,12 @@ class Game:
         if self.elapsed < DURATION and self.spawn <= 0:
             self.summon()
         if self.elapsed >= BOSS_TIME and self.boss is None:
-            self.boss = Enemy("boss", self.elapsed, self.route)
+            self.boss = Enemy("boss", self.elapsed, max(self.routes, key=route_length))
             self.play("boss")
             self.enemies.add(self.boss)
         self.enemies.update(dt)
         self.fire(dt)
+        self.attack_powers(dt)
         for tower in self.towers.values():
             tower.update(dt, self)
         self.projectiles.update(dt, self)
@@ -702,12 +878,8 @@ class Game:
         elif self.elapsed >= DURATION and self.boss.hp <= 0:
             self.state = "won"
         elif self.xp >= self.needed:
-            pool = []
-            for kind, stats in UNITS.items():
-                for stat in TRAITS:
-                    if kind == "wisp" or stats[stat]:
-                        pool.append((kind, stat))
-            self.options = random.sample(pool, 3)
+            self.options = self.roll_blessings()
+            self.blessing_ready_at = self.animation + BLESSING_DELAY
             self.state = "blessing"
         if self.state in ("lost", "won", "blessing"):
             self.play(self.state)
@@ -717,26 +889,24 @@ class Game:
         kind = list(TOWER_TYPES)[index]
         if self.state == "blessing":
             kind, stat = self.options[index]
-            self.buffs[kind][stat] += TRAITS[stat][1]
+            if stat == "power":
+                self.powers[kind] = self.powers.get(kind, 0) + 1
+                self.next_cast[kind] = self.elapsed
+            else:
+                self.buffs[kind][stat] += TRAITS[stat][1]
             self.xp -= self.needed
             self.level += 1
             self.state = "playing"
         else:
-            self.selected = None
             self.build = kind
             self.notice = ""
 
     def command(self, pos):
         tile = pos[0] // TILE, pos[1] // TILE
         self.notice = ""
-        self.selected = self.towers.get(tile)
-        if self.selected:
-            self.pending = None
+        if self.build and (tile in self.towers or tile in self.path):
             self.build = None
-        elif self.build:
-            if tile in self.path:
-                self.notice = "Choose open ground"
-                return
+        if self.build:
             if self.gold < TOWER_TYPES[self.build]["cost"]:
                 self.notice = "Need more sparks"
                 return
@@ -748,7 +918,6 @@ class Game:
         self.goal = Vector2(pos)
 
     def request_upgrade(self, tower):
-        self.selected = tower
         self.build = None
         cost = tower.upgrade_cost
         if cost is None:
@@ -773,13 +942,15 @@ class Game:
         if self.state in ("lost", "won", "retired"):
             self.story_input(key, click, event)
             return True
-        if key == pygame.K_ESCAPE and self.state == "paused":
+        if key == pygame.K_q and self.state == "paused":
             self.save()
             self.state = "retired"
             return True
-        if (key == pygame.K_SPACE or (click and self.action_box.collidepoint(event.pos))) and self.state in ("playing", "paused"):
+        if (key == pygame.K_ESCAPE or (click and self.action_box.collidepoint(event.pos))) and self.state in ("playing", "paused"):
             self.state = "paused" if self.state == "playing" else "playing"
         if self.state == "paused":
+            return True
+        if self.state == "blessing" and self.animation < self.blessing_ready_at:
             return True
         for i, button in enumerate(self.cards if self.state == "blessing" else self.buttons):
             if key == pygame.K_1 + i or (click and button.collidepoint(event.pos)):
@@ -788,142 +959,26 @@ class Game:
         if self.state == "blessing":
             return True
         right_click = event.type == pygame.MOUSEBUTTONDOWN and event.button == 3
-        if right_click:
-            tower = self.towers.get((event.pos[0] // TILE, event.pos[1] // TILE))
+        if right_click and self.build and event.pos[0] < GRID_W:
+            self.build = None
+            self.command(event.pos)
+        elif right_click:
+            x, y = event.pos
+            tower = self.towers.get((x // TILE, y // TILE))
             if tower:
                 self.request_upgrade(tower)
-                return True
-        if key == pygame.K_ESCAPE or right_click:
-            self.selected = self.pending = self.build = None
-            self.notice = ""
+            else:
+                self.pending = self.build = None
+                self.notice = ""
         elif click and event.pos[0] < GRID_W:
             self.command(event.pos)
-        elif self.selected:
-            tower = self.selected
-            if key == pygame.K_u:
-                self.request_upgrade(tower)
-            elif key == pygame.K_x:
-                self.pending = None
-                self.gold += tower.sell_value
-                del self.towers[tower.tile]
-                self.selected = None
-                self.notice = ""
         return True
-
-    def landscape(self):
-        surface = pygame.Surface((GRID_W, GRID_H))
-        rng = random.Random(18)
-        surface.fill((27, 49, 51))
-        for x in range(COLS):
-            for y in range(ROWS):
-                rect = pygame.Rect(x*TILE, y*TILE, TILE, TILE)
-                draw.rect(surface, (29, 55 + rng.randrange(6), 55), rect.inflate(-1,-1), 5)
-        for width, color in [(53, INK), (48, (109, 91, 83)), (42, (74, 65, 69))]:
-            draw.lines(surface, color, False, self.route, width)
-            for point in self.route:
-                draw.circle(surface, color, point, width//2)
-        for _ in range(3500):
-            x, y = rng.randrange(GRID_W), rng.randrange(GRID_H)
-            if (x//TILE, y//TILE) in self.path:
-                draw.line(surface, (91, 79, 78), (x,y), (x+3,y))
-            else:
-                draw.line(surface, rng.choice([(45,79,67),(22,46,49)]), (x,y), (x+2,y-4))
-        for a,b in zip(self.route,self.route[1:]):
-            d = (b-a).normalize()
-            p = (a+b)/2
-            n = d.rotate(90)*5
-            draw.lines(surface, (143,119,99), False, [p+n-d*3,p+d*3,p-n-d*3], 2)
-        return surface
-
-    def flame(self, p, size):
-        x,y = p
-        for scale,color in [(1, (255,85,27)),(.72,GOLD),(.42,(255,255,208))]:
-            r = size*scale
-            sway = math.sin(self.animation*11 + scale*4)*r*.45
-            draw.polygon(self.screen,color,[(x-r,y),(x-r*.6,y-r*1.1),
-                (x+sway,y-r*2.3),(x+r*.5,y-r*.8),(x+r,y)])
-            draw.circle(self.screen,color,p,int(r))
-
-    def monster(self, enemy):
-        p,r,c = enemy.pos, enemy.radius, enemy.color
-        pulse = math.sin(self.animation*10+p.x*.03)
-        def poly(color, points):
-            draw.polygon(self.screen,color,[p+Vector2(x,y)*r for x,y in points])
-        for side in (-1,1):
-            if enemy.kind in ("wing","boss"):
-                poly(c,[(0,0),(side*2,-1+pulse*.65),(side*1.6,.6),(side,.3),(side,1)])
-            if enemy.kind in ("brute","boss","tank"):
-                poly(TEXT,[(side*.3,-.6),(side*1.1,-1.6),(side*.85,0)])
-            if enemy.kind == "runner":
-                poly(c,[(side,0),(side*1.4,-1.4),(0,-.7)])
-        draw.circle(self.screen,c,p,r)
-        draw.circle(self.screen,INK,p,r-2)
-        if enemy.kind in ("tank","brute"):
-            poly(c,[(-1,-.4),(0,-1),(1,-.4),(0,-.15)])
-        for side in (-1,1):
-            poly(RED if enemy.kind=="boss" else c,[(side*.7,-.2),(side*.18,.12),(side*.5,.34)])
-        if enemy.hp < enemy.max_hp:
-            draw.rect(self.screen,INK,(p.x-r,p.y-r-6,2*r,4))
-            draw.rect(self.screen,RED,(p.x-r,p.y-r-6,2*r*enemy.hp/enemy.max_hp,3))
 
     def label(self, msg, x, y, size=22, color=TEXT, center=False):
         if size not in self.fonts:
             self.fonts[size] = pygame.font.Font(None,size)
         image = self.fonts[size].render(msg,True,color)
         self.screen.blit(image,image.get_rect(center=(x,y)) if center else (x,y))
-
-    def tower_art(self, kind, p, level):
-        s, color = self.screen, TOWER_TYPES[kind]["color"]
-        radius = 10 + 3 * level
-        draw.circle(s, INK, p, radius + 2)
-        draw.circle(s, color, p, radius, 1)
-        if level == 3:
-            draw.circle(s, color, p, 22, 2)
-
-        def crystal(center, axis, width, shade):
-            side = axis.normalize().rotate(90) * width
-            tip, foot = center + axis, center - axis * .65
-            draw.polygon(s, shade, [tip, center + side, foot, center - side])
-            draw.polygon(s, color, [tip, center - side, foot])
-            draw.line(s, TEXT, tip, center, 2)
-
-        if kind == "turret":
-            bronze = (197, 99, 29)
-            for sign in (-1, 1):
-                if level >= 2:
-                    crystal(p + (sign*11, 3), Vector2(sign*4, -11), 4, bronze)
-                if level == 3:
-                    draw.polygon(s, GOLD, [p+(sign*5, 10), p+(sign*22, 1),
-                                           p+(sign*14, 14), p+(0, 20)])
-                    draw.line(s, TEXT, p+(sign*15, 11), p+(0, 17), 2)
-            crystal(p, Vector2(0, -11-level*4), 5+level, bronze)
-        elif kind == "cannon":
-            # The furnace grows from an iron bowl into a fortified kiln.
-            draw.circle(s, (130, 45, 28), p, radius-2)
-            for angle in range(0, 360, 60 if level == 1 else 45):
-                axis = Vector2(0, radius).rotate(angle)
-                side = axis.normalize().rotate(90) * 4
-                block = [p+axis*k+side*j for k,j in ((.65,-1),(1,-1),(1,1),(.65,1))]
-                draw.polygon(s, (61, 43, 48), block)
-                draw.line(s, color, block[1], block[2], 2)
-            if level >= 2:
-                for sign in (-1, 1):
-                    vent = p + (sign*14, -4)
-                    draw.rect(s, INK, (vent.x-4, vent.y, 9, 14), 0, 2)
-                    draw.line(s, color, vent, vent+(0, 8), 3)
-                    self.flame(vent, 5 if level == 3 else 3)
-            self.flame(p+(0, 3), 3+level*2)
-        else:
-            for angle in range(0, 360, 60):
-                arm = Vector2(0, -radius).rotate(angle)
-                draw.line(s, color, p, p+arm, 2)
-                if level >= 2:
-                    for side in (-1, 1):
-                        joint = p + arm*.48
-                        draw.line(s, color, joint, joint+arm.rotate(side*45)*.44, 2)
-                if level == 3:
-                    crystal(p+arm*.71, arm*.49, 4, (45, 132, 211))
-            draw.circle(s, TEXT, p, level+2)
 
     def draw(self):
         if self.state in ("lost", "won", "retired"):
@@ -934,55 +989,46 @@ class Game:
             return
         s = self.screen
         s.fill(INK)
-        s.blit(self.background,(0,0))
+        self.art.landscape(s, self.towers, self.elapsed)
         s.set_clip((0,0,GRID_W,GRID_H))
-        entry = (0,self.route[0].y)
-        exit_pos = (945,self.route[-1].y)
-        draw.circle(s, (67,27,73),entry,27)
-        draw.circle(s, (202,91,224),entry,23,3)
-        draw.circle(s, GOLD,exit_pos,22,2)
-        self.flame(exit_pos,14)
-        draw.circle(s,(73,94,83),self.wisp,WISP["range"]+self.buffs["wisp"]["range"],1)
-        mouse = pygame.mouse.get_pos()
-        if self.build and mouse[0]<GRID_W:
+        for entry in self.entries:
+            self.art.shrine(s, entry, self.elapsed, False)
+        for gate in self.gates:
+            self.art.shrine(s, gate, self.elapsed, True)
+        if self.build or self.state == "paused":
+            for chevron in self.art.directions:
+                draw.lines(s, (225, 186, 128), False, chevron, 2)
+        if self.state == "paused":
+            draw.circle(s, ICE, self.wisp, WISP["range"] + self.buffs["wisp"]["range"], 1)
+        mouse = self.mouse_pos
+        if self.build and 0 <= mouse[0] < GRID_W:
             tile = mouse[0]//TILE, mouse[1]//TILE
             stats = TOWER_TYPES[self.build]
             color = RED if tile in self.path or tile in self.towers else stats["color"]
             draw.circle(s,color,tile_center(tile),stats["range"]+self.buffs[self.build]["range"],1)
-            draw.circle(s,color,tile_center(tile),17,2)
-        if self.selected:
-            draw.circle(s,self.selected.color,self.selected.pos,self.selected.range,1)
+            marker = pygame.Rect(0,0,TILE-2,TILE-2)
+            marker.center = tile_center(tile)
+            draw.rect(s,color,marker,2,8)
+            if tile not in self.path and tile not in self.towers:
+                self.art.tower(s, self.build, tile_center(tile), 1, self.elapsed)
         for tower in self.towers.values():
-            self.tower_art(tower.kind, tower.pos, tower.level)
+            self.art.tower(s, tower.kind, tower.pos, tower.level, self.elapsed)
         for enemy in self.enemies:
-            self.monster(enemy)
+            self.art.enemy(s, enemy, self.elapsed)
+        self.art.powers(s, self)
         for shot in self.projectiles:
-            if shot.source == "wisp":
-                tail = (shot.pos-shot.target.pos).normalize() if shot.pos != shot.target.pos else Vector2()
-                for i in range(6,0,-1):
-                    draw.circle(s,(255,160-i*19,28),shot.pos+tail*i*3,8-i)
-                draw.circle(s,GOLD,shot.pos,7)
-                draw.circle(s,TEXT,shot.pos,4)
-            else:
-                draw.circle(s,shot.color,shot.pos,6 if shot.splash else 3)
+            self.art.projectile(s, shot)
         for effect in self.effects:
-            effect.draw(s)
+            self.art.impact(s, effect)
         if self.goal != self.wisp:
             draw.circle(s,GOLD,self.goal,18 if self.pending else 7,2)
-        for i,p in enumerate(self.trail):
-            draw.circle(s,(170+6*i,60+7*i,25),p,1+i//2)
-        p = self.wisp + (0, math.sin(self.animation*5)*3)
-        for i in range(9):
-            a = self.animation*3+i*2.4
-            draw.circle(s,GOLD,p+(17*math.sin(a),20*math.cos(a)-8),2)
-        self.flame(p,11)
+        self.art.keeper(s, self.wisp, self.trail, self.elapsed)
         if self.boss and self.boss.hp>0:
             draw.rect(s,INK,(265,10,430,45),border_radius=10)
             self.label("THE DEVOURER",480,27,22,RED,True)
             draw.rect(s,RED,(280,40,400*self.boss.hp/self.boss.max_hp,6))
         s.set_clip(None)
         self.panel()
-        pygame.display.flip()
 
     def blessings(self):
         s = self.screen
@@ -991,28 +1037,52 @@ class Game:
         s.blit(shade, (0, 0))
         self.label(f"LEVEL  {self.level+2}", 640, 115, 26, GOLD, True)
         self.label("Choose a blessing", 640, 158, 52, TEXT, True)
+        delay = self.blessing_ready_at - self.animation
         for i, (kind, stat) in enumerate(self.options):
-            unit = UNITS[kind]
-            color = unit["color"]
-            name, gain, detail = TRAITS[stat]
+            if stat == "power":
+                name, color, descriptions = POWERS[kind]
+                rank = self.powers.get(kind, 0)
+                heading = "NEW POWER" if not rank else f"RANK {rank+1}"
+                detail = descriptions[rank]
+                if not rank:
+                    preview = f"Uses slot {len(self.powers)+1} of {POWER_LIMIT}"
+                else:
+                    preview = "Final form" if rank == 3 else "Power upgrade"
+            else:
+                unit = UNITS[kind]
+                heading = unit["name"].upper()
+                color = unit["color"]
+                name, gain, detail = TRAITS[stat]
+                value = self.buffs[kind][stat]
+                if stat in ("damage", "cooldown"):
+                    preview = f"{value:.2f}x   >   {value+gain:.2f}x"
+                else:
+                    value += unit[stat]
+                    preview = f"{value:g}   >   {value+gain:g}"
             rect = self.cards[i]
-            hover = rect.collidepoint(pygame.mouse.get_pos())
+            hover = delay <= 0 and rect.collidepoint(self.mouse_pos)
             box = rect.move(0, -6 if hover else 0)
             x, y = box.centerx, box.y
             draw.rect(s, (43,42,60) if hover else (26,27,43), box, border_radius=18)
             draw.rect(s, color, box, 4 if hover else 2, border_radius=18)
             draw.rect(s, color, (x-129,y+20,32,32), border_radius=9)
             self.label(str(i+1),x-113,y+36,25,INK,True)
-            self.label(unit["name"].upper(),x,y+37,23,color,True)
+            self.label(heading,x,y+37,23,color,True)
             center = Vector2(x,y+110)
             draw.circle(s,INK,center,44)
             draw.circle(s,color,center,44,1)
-            if stat == "damage":
+            if kind in self.art.power_icons:
+                stamp(s, self.art.power_icons[kind], center)
+            elif kind == "meteor":
+                for dx in (-10,0,10):
+                    draw.line(s, color, center+(dx-10,12), center+(dx+14,-23), 4)
+                draw.circle(s,GOLD,center+(-10,12),14)
+            elif stat == "damage" or kind == "arc":
                 draw.polygon(s,color,[center+d for d in [(9,-32),(-19,4),(-3,4),(-9,32),(20,-6),(4,-6)]])
             elif stat == "cooldown":
                 for dx in (-17,0,17):
                     draw.lines(s,color,False,[center+(dx-6,-17),center+(dx+6,0),center+(dx-6,17)],5)
-            elif stat == "slow":
+            elif stat == "slow" or kind == "nova":
                 for angle in range(0,360,60):
                     d = Vector2(30,0).rotate(angle)
                     draw.line(s,color,center,center+d,4)
@@ -1027,18 +1097,20 @@ class Game:
                     draw.circle(s,color,center,23,2)
             self.label(name,x,y+189,36,TEXT,True)
             self.label(detail,x,y+226,25,color,True)
-            value = self.buffs[kind][stat]
-            if stat in ("damage", "cooldown"):
-                preview = f"{value:.2f}x   >   {value+gain:.2f}x"
-            else:
-                value += unit[stat]
-                preview = f"{value:g}   >   {value+gain:g}"
             self.label(preview,x,y+270,23,MUTED,True)
-        self.label("Click a card or press 1, 2 or 3   /   Lasts for this run",640,578,24,MUTED,True)
+        for i, (kind, rank) in enumerate(self.powers.items()):
+            name, color, _ = POWERS[kind]
+            x = 640 + (i-(len(self.powers)-1)/2)*212
+            self.label(f"{name}   {rank}/4", x, 578, 23, color, True)
+        if delay > 0:
+            draw.rect(s, INK, (520, 624, 240, 4))
+            draw.rect(s, GOLD, (520, 624, round(240 * (1 - delay / BLESSING_DELAY)), 4))
+        else:
+            self.label("Click a card or press 1, 2 or 3   /   Lasts for this run",640,626,23,MUTED,True)
 
     def panel(self):
         s = self.screen
-        mouse = pygame.mouse.get_pos()
+        mouse = self.mouse_pos
         center = GRID_W + PANEL_W // 2
         bg, border = (10, 28, 35), (47, 76, 80)
         draw.rect(s, bg, (GRID_W, 0, PANEL_W, HEIGHT))
@@ -1052,7 +1124,7 @@ class Game:
             draw.circle(s, RED, (x+dx, y-4), 6)
         draw.polygon(s, RED, [(x-11,y-1), (x+11,y-1), (x,y+11)])
         self.label(str(self.lives), x+21, y-11, 33)
-        self.flame((center+32, y+3), 7)
+        stamp(s, self.art.spark, (center+32, y))
         self.label(str(self.gold), center+51, y-11, 33, GOLD)
         draw.line(s, border, (center,118), (center,142))
         self.label(f"Lv {self.level+1}", 986, 179, 21, ICE)
@@ -1074,12 +1146,22 @@ class Game:
                       rect, border_radius=10)
             draw.rect(s, stats["color"] if active else border, rect, 2 if active else 1, 10)
             self.label(str(i+1), rect.x+17, rect.centery, 19, MUTED, True)
-            self.tower_art(kind, Vector2(rect.x+49, rect.centery), 1)
+            self.art.tower(s, kind, Vector2(rect.x+49, rect.centery), 1, self.elapsed)
             self.label(stats["name"], rect.x+78, rect.centery-9, 25)
             self.label(str(stats["cost"]), rect.right-33, rect.centery, 25,
                        GOLD if self.gold >= stats["cost"] else MUTED, True)
 
-        if self.notice:
+        tower = self.towers.get((mouse[0] // TILE, mouse[1] // TILE))
+        if tower and not self.pending and not self.build:
+            cost = tower.upgrade_cost
+            hint = f"Right-click to upgrade   {cost} sparks" if cost else "Fully upgraded"
+            self.label(hint, center, 525, 21, GOLD, True)
+            if self.state == "playing" and cost:
+                color = GOLD if self.gold >= cost else MUTED
+                x, y = tower.pos + (16, -16)
+                self.label("U", x+1, y+1, 19, INK, True)
+                self.label("U", x, y, 19, color, True)
+        elif self.notice:
             self.label(self.notice, center, 525, 23, GOLD, True)
         elif self.pending:
             action = "Upgrading" if self.pending[0] == "upgrade" else "Building"
@@ -1087,13 +1169,6 @@ class Game:
         elif hovered or self.build:
             stats = TOWER_TYPES[hovered or self.build]
             self.label(stats["desc"], center, 525, 23, stats["color"], True)
-        elif self.selected:
-            t = self.selected
-            self.label(f'{TOWER_TYPES[t.kind]["name"]}   Lv {t.level}', center, 518, 24, t.color, True)
-            upgrade = f"Upgrade  {t.upgrade_cost}" if t.upgrade_cost else "Max level"
-            self.label(f"{upgrade}     /     X  Sell  {t.sell_value}", center, 550, 21, TEXT, True)
-            if t.upgrade_cost:
-                self.label("Right-click to upgrade", center, 579, 20, MUTED, True)
 
         if self.state == "blessing":
             self.blessings()
@@ -1104,7 +1179,7 @@ class Game:
             draw.rect(s, GOLD if primary else border, self.action_box,
                       0 if primary or self.action_box.collidepoint(mouse) else 1, 9)
             self.label(action, 1004, 645, 26, INK if primary else TEXT)
-            self.label("SPACE", 1190, 648, 19, INK if primary else MUTED)
+            self.label("ESC", 1190, 648, 19, INK if primary else MUTED)
         if not self.saved:
             self.label("XP save failed", center, 700, 18, RED, True)
         if self.state == "paused":
@@ -1114,26 +1189,86 @@ class Game:
             self.label("Click to move   /   Right-click to upgrade", 480, 364, 22, TEXT, True)
             sound = "on" if self.muted else "off"
             self.label(f"M   Turn sound {sound}", 480, 398, 21, MUTED, True)
-            self.label("Esc   End run and keep XP", 480, 450, 21, MUTED, True)
+            self.label("Q   End run and keep XP", 480, 450, 21, MUTED, True)
+
+
+def window_size(desktop):
+    # Allow for the OS title bar and taskbar when restoring a maximized window.
+    width, height = desktop
+    units = max(1, min(DEFAULT_RESOLUTION[0] // 16, (width - 32) // 16,
+                       (height - 120) // 9))
+    return units * 16, units * 9
+
+
+class GameWindow:
+    """Keep simulation and input in the same coordinates at any window size."""
+
+    def __init__(self):
+        size = window_size(pygame.display.get_desktop_sizes()[0])
+        self.window = pygame.display.set_mode(size, pygame.RESIZABLE)
+        self.canvas = pygame.Surface((WIDTH, HEIGHT)).convert()
+        self.minimized = False
+        if size != DEFAULT_RESOLUTION and pygame.display.get_driver() != "dummy":
+            from pygame._sdl2.video import Window
+            self.native = Window.from_display_module()
+            self.native.maximize()
+
+    def viewport(self):
+        return self.canvas.get_rect().fit(self.window.get_rect())
+
+    def mouse_position(self, pos):
+        view = self.viewport()
+        if not view.collidepoint(pos):
+            return (-1, -1)
+        return ((pos[0] - view.x) * WIDTH // view.width,
+                (pos[1] - view.y) * HEIGHT // view.height)
+
+    def handle_event(self, game, event):
+        if event.type == pygame.WINDOWMINIMIZED:
+            self.minimized = True
+            if game.state == "playing":
+                game.state = "paused"
+        elif event.type in (pygame.WINDOWRESTORED, pygame.WINDOWMAXIMIZED):
+            self.minimized = False
+        elif event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
+            pos = self.mouse_position(event.pos)
+            if pos == (-1, -1):
+                return True
+            event = pygame.event.Event(event.type, dict(event.dict, pos=pos))
+        return game.handle_event(event)
+
+    def present(self, game):
+        view = self.viewport()
+        if not view.width or not view.height:
+            return
+        game.mouse_pos = self.mouse_position(pygame.mouse.get_pos())
+        game.draw()
+        self.window.fill((0, 0, 0))
+        if view.size == self.canvas.get_size():
+            self.window.blit(self.canvas, view)
+        else:
+            pygame.transform.smoothscale(self.canvas, view.size, self.window.subsurface(view))
+        pygame.display.flip()
 
 
 def main():
     pygame.init()
     pygame.display.set_caption("Emberhold")
-    screen = pygame.display.set_mode((WIDTH, HEIGHT))
-    game = Game(screen)
+    display = GameWindow()
+    game = Game(display.canvas)
     clock = pygame.time.Clock()
 
     running = True
     while running:
         dt = min(clock.tick(FPS) / 1000.0, 0.05)
         for event in pygame.event.get():
-            if not game.handle_event(event):
+            if not display.handle_event(game, event):
                 running = False
         if not running:
             break
-        game.update(dt)
-        game.draw()
+        if not display.minimized:
+            game.update(dt)
+            display.present(game)
 
     pygame.quit()
     sys.exit()
