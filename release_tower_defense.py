@@ -33,7 +33,9 @@ def stage_game(stage):
     for name in ("tower_defense.py", "emberhold_art.py"):
         shutil.copyfile(ROOT / name, stage / name)
     (stage / "assets").mkdir()
-    for part in ("title", "grass", "sprites", "towers"):
+    sounds = Path("assets/emberhold_sfx")
+    shutil.copytree(ROOT / sounds, stage / sounds)
+    for part in ("title", "grass", "sprites", "towers", "keeper", "shrines"):
         asset = Path("assets") / f"emberhold_{part}.png"
         shutil.copyfile(ROOT / asset, stage / asset)
 

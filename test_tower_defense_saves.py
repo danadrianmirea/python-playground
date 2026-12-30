@@ -30,7 +30,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_run_and_purchase(self):
         player = game.Game.__new__(game.Game)
-        player.legacy, player.training = game.load_profile()
+        player.legacy, player.training, player.cleared = game.load_profile()
         self.assertEqual(player.legacy, 0)
         player.training_error = False
         player.earned = 125
@@ -38,7 +38,7 @@ class ProfileTests(unittest.TestCase):
         player.save()
         player.purchase("damage")
         player.save()
-        player.legacy, player.training = game.load_profile()
+        player.legacy, player.training, player.cleared = game.load_profile()
         player.earned = 0
         self.assertEqual(player.available, 75)
         self.assertEqual(player.training["damage"], 1)
@@ -47,10 +47,10 @@ class ProfileTests(unittest.TestCase):
         xp = self.home / "emberhold_xp.txt"
         xp.write_text("200")
         (self.home / "emberhold_training.json").write_text('{"range": 2}')
-        total, levels = game.load_profile()
+        total, levels, cleared = game.load_profile()
         self.assertEqual((total, levels["range"]), (200, 2))
         xp.write_text("0")
-        self.assertEqual(game.load_profile(), (total, levels))
+        self.assertEqual(game.load_profile(), (total, levels, 0))
 
     def test_previous_desktop_release(self):
         old = self.home / ".emberhold"
@@ -65,10 +65,10 @@ class ProfileTests(unittest.TestCase):
             getItem=store.get, setItem=store.__setitem__))
         with patch("platform.window", window, create=True), patch.object(game, "WEB", True):
             with patch.object(game, "PROFILE", game.profile_path()):
-                total, levels = game.load_profile()
+                total, levels, cleared = game.load_profile()
                 self.assertEqual((total, levels["slow"]), (500, 3))
-                game.write_profile(600, levels)
-                self.assertEqual(game.load_profile(), (600, levels))
+                game.write_profile(600, levels, 4)
+                self.assertEqual(game.load_profile(), (600, levels, 4))
                 self.assertEqual(json.loads(store["emberhold.profile.v1"])["xp"], 600)
         self.assertFalse(game.PROFILE.exists())
 

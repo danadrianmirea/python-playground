@@ -203,8 +203,14 @@ class Art:
             x = [0,313,626,939,1254]
             bounds = (x[col],rows[row],x[col+1]-x[col],rows[row+1]-rows[row])
             self.sprites[i] = sprite(sheet, bounds, size)
+        shrines = load("shrines").convert_alpha()
+        cell = shrines.get_width() // 2
+        self.ember = sprite(shrines, (0, 0, cell, shrines.get_height()), (98, 102))
+        self.portal = sprite(shrines, (cell, 0, cell, shrines.get_height()), (84, 86))
         self.spark = pg.transform.smoothscale(self.sprites[0], (15,23))
-        self.keeper_frames = [pg.transform.rotate(self.sprites[0], a) for a in range(-30,31,3)]
+        sheet_keeper = load("keeper").convert_alpha()
+        keeper = sprite(sheet_keeper, sheet_keeper.get_rect(), (54, 60))
+        self.keeper_frames = [pg.transform.rotate(keeper, a) for a in range(-10, 11)]
         self.power_icons = {
             "hunt": sprite(sheet, (940,936,314,318), (45,62)),
             "orbit": sprite(sheet, (626,936,312,318), (62,57)),
@@ -299,21 +305,31 @@ class Art:
                 draw.circle(s,(int(230*wave),int(223*wave),95),p,1)
 
     def shrine(self, s, pos, time, gate):
-        bounds = s.get_clip()
-        p = Vec(max(26, min(pos.x, bounds.right-26)), max(27,min(pos.y,bounds.bottom-27)))
+        image = self.ember if gate else self.portal
+        # Keep edge landmarks fully visible without moving the route endpoints.
+        rect = image.get_rect(center=pos + (0, -13 if gate else 0))
+        rect.clamp_ip(s.get_clip().inflate(-6, -6))
+        p = Vec(rect.center)
         color = FIRE if gate else self.lanes[tuple(pos)]
-        shade(s,p+(0,13),52)
-        glow(s,p,color,55)
-        stamp(s,self.sprites[1 if gate else 2],p)
-        core = p+(0,-9 if gate else 2)
-        glow(s,core,(125,69,8) if gate else color,20+int(4*math.sin(time*6)))
-        for i in range(5):
-            phase = (time*.68+i*.37)%1
-            if gate:
-                v = core + (math.sin(i*17+time*3)*13,-phase*27)
-            else:
-                v = core + unit(time*3+i*2.4)*(phase*17)
-            draw.circle(s,WHITE if i%3==0 else color,v,1)
+        pulse = math.sin(time * (5 if gate else 3))
+        shade(s, (p.x, rect.bottom - 9), rect.width)
+        glow(s, p, FIRE if gate else (134, 32, 235), int(rect.width * .86 + pulse * 4))
+        stamp(s, image, p)
+        if gate:
+            core = p + (0, -11)
+            glow(s, core, (180, 90, 8), 37 + int(5 * pulse))
+            for i in range(9):
+                phase = (time * .62 + i * .37) % 1
+                v = core + (math.sin(i*17 + time*2) * 21, 12 - phase * 52)
+                draw.circle(s, WHITE if i % 3 == 0 else GOLD, v, 1)
+        else:
+            # Leave the void dark and trace the spiral with each lane's tint.
+            core = p + (0, 4)
+            for i in range(8):
+                phase = (time * .56 + i / 8) % 1
+                v = core + unit(time * 2 + i * 2.4) * (23 - 16 * phase)
+                glow(s, v, color, 6)
+                draw.circle(s, color, v, 1)
 
     def tower(self, s, kind, pos, rank, time):
         image = self.towers[kind,rank]
@@ -342,22 +358,59 @@ class Art:
             box.width = max(1,int(box.width*enemy.hp/enemy.max_hp))
             draw.rect(s,(255,97,96),box)
 
-    def keeper(self, s, pos, trail, time):
+    @lru_cache(maxsize=5)
+    def keeper_charm(self, kind, color):
+        """Render once at 4x so the tiny silhouettes stay legible in motion."""
+        image = pg.Surface((72, 72), pg.SRCALPHA)
+        draw.circle(image, (35, 18, 19), (36, 36), 36)
+        draw.circle(image, color, (36, 36), 32, 4)
+        if kind in self.power_icons:
+            stamp(image, self.power_icons[kind], (36, 36))
+        elif kind == "arc":
+            draw.polygon(image, color, [(45,12),(18,40),(33,40),(26,60),(54,31),(39,31)])
+        elif kind == "nova":
+            for angle in range(0, 360, 60):
+                ray = Vec(23, 0).rotate(angle)
+                draw.line(image, color, (36,36), Vec(36,36) + ray, 6)
+        elif kind == "meteor":
+            draw.polygon(image, color, [(15,39),(53,16),(40,53)])
+            draw.circle(image, color, (28,43), 14)
+            draw.circle(image, GOLD, (28,43), 8)
+        return pg.transform.smoothscale(image.premul_alpha(), (18, 18))
+
+    def keeper(self, s, pos, trail, time, powers):
         p = pos + (0, math.sin(time*5)*2)
-        shade(s,pos+(0,14),30)
-        for i in range(0,len(trail),2):
+        shade(s, pos + (0, 18), 46)
+        # A tapered wake of coals fades as the Keeper comes to rest.
+        for i in range(0, len(trail), 2):
             q = trail[i]
-            if q.distance_squared_to(pos) > 16:
-                glow(s,q,FIRE,8+i)
-                draw.circle(s,GOLD,q+(math.sin(time*9+i)*4,-7+i*.4),1+i//5)
-        glow(s,p,FIRE,50+int(math.sin(time*7)*4))
-        drift = (p.x-trail[0].x) if trail else 0
-        tilt = max(-10, min(10, round(drift*.11+math.sin(time*4)*1.5)))
-        stamp(s,self.keeper_frames[10+tilt],p+(-tilt*.55,-11))
-        for i in range(6):
-            phase = (time*.9+i*.13)%1
-            q = p + (math.cos(i*13+time*3)*19,-phase*42+6)
-            draw.circle(s,GOLD if i%2 else WHITE,q,1)
+            if q.distance_squared_to(pos) > 36:
+                q = q + (math.sin(time*9 + i)*4, -10 + i*.4)
+                glow(s, q, FIRE, 7 + i)
+                draw.circle(s, GOLD, q, 1 + i//4)
+
+        heart = p + (0, -11)
+        pulse = math.sin(time * 4)
+        glow(s, heart, FIRE, 55 + round(pulse * 4))
+        # Two fine arcs frame the face without drawing a second range ring.
+        for side in (-1, 1):
+            arc = [heart + Vec(side * 32, 0).rotate(a + side * pulse * 5)
+                   for a in range(-43, 44, 5)]
+            draw.aalines(s, GOLD, False, arc)
+            for i in range(3):
+                phase = (time * .8 + i / 3 + side * .11) % 1
+                q = heart + (side * (27 + 6 * math.sin(phase * 5)), 16 - phase * 54)
+                draw.circle(s, WHITE if i == 1 else GOLD, q, 2 if .3 < phase < .6 else 1)
+
+        drift = pos.x - trail[0].x if trail else 0
+        tilt = max(-10, min(10, round(-drift * .13 + math.sin(time * 3) * 2)))
+        stamp(s, self.keeper_frames[10 + tilt], heart)
+
+        # A shallow arc hugs the flame, with no markers for unfilled slots.
+        for i, (kind, color) in enumerate(powers):
+            offset = i - (len(powers) - 1) / 2
+            anchor = p + (19 * offset, 23 - 7 * offset**2)
+            stamp(s, self.keeper_charm(kind, color), anchor)
 
     def projectile(self, s, shot):
         p = shot.pos
