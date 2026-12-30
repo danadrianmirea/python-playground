@@ -28,6 +28,52 @@ def center(s, image, p, blend=0):
     s.blit(image, image.get_rect(center=p), special_flags=blend)
 
 
+def shrine_center(pos, gate, bounds):
+    size = (98, 102) if gate else (84, 86)
+    rect = pg.Rect((0, 0), size)
+    rect.center = pos + (0, -13 if gate else 0)
+    rect.clamp_ip(bounds.inflate(-6, -6))
+    return Vec(rect.center)
+
+
+@lru_cache(maxsize=60)
+def keeper_flame(frame):
+    """Layer tapered, travelling flame fronts around a steady pair of eyes."""
+    phase = TAU * frame / 60
+    image = pg.Surface((288, 312), pg.SRCALPHA)
+    def point(x, y):
+        return round(3*(48+x)), round(3*(79+y))
+
+    def tongue(x, y, width, length, curl, wave, color):
+        left, right = [], []
+        for i in range(25):
+            t = i / 24
+            bend = curl*t + t*(8*math.sin(6*t-wave) + 4*math.sin(10*t-phase*3))
+            r = width * (1-t)**1.15 * (1 + .14*math.sin(11*t-wave))
+            left.append(point(x+bend-r, y-length*t))
+            right.append(point(x+bend+r, y-length*t))
+        draw.polygon(image, color, left + right[::-1])
+
+    for side in (-1, 1):
+        wave = phase*3 + side
+        tongue(side*18, 3, 5, 39+9*math.sin(wave), side*8, wave, (255,91,9,175))
+        tongue(side*14, 2, 8, 41+8*math.cos(wave), side*6, wave, (255,161,10))
+    for width, length, color in [(22,68,(242,75,5)),(21,62,(255,152,8)),
+                                 (18,52,(255,215,58)),(14,39,(255,249,163))]:
+        tongue(0, -2, width, length+6*math.sin(phase*2), -15, phase*2 + (22-width)*.12, color)
+        draw.circle(image, color, point(0,-2), width*3)
+    for side in (-1, 1):
+        tongue(side*11, -1, 6, 32+6*math.sin(phase*4+side), side*7,
+               phase*3+side, (255,253,192))
+    for radius in range(18, 0, -1):
+        f = radius/18
+        draw.circle(image, (255, int(94+134*f*f), int(6+45*f**3)), point(0,-3), radius*3)
+    for x in (-7, 7):
+        draw.circle(image, (255,192,42), point(x,-2), 14)
+        draw.circle(image, WHITE, point(x,-2), 10)
+    return pg.transform.smoothscale(image.premul_alpha(), (96,104))
+
+
 def load(name):
     return pg.image.load(str(ASSETS / f"emberhold_{name}.png"))
 
@@ -208,9 +254,6 @@ class Art:
         self.ember = sprite(shrines, (0, 0, cell, shrines.get_height()), (98, 102))
         self.portal = sprite(shrines, (cell, 0, cell, shrines.get_height()), (84, 86))
         self.spark = pg.transform.smoothscale(self.sprites[0], (15,23))
-        sheet_keeper = load("keeper").convert_alpha()
-        keeper = sprite(sheet_keeper, sheet_keeper.get_rect(), (54, 60))
-        self.keeper_frames = [pg.transform.rotate(keeper, a) for a in range(-10, 11)]
         self.power_icons = {
             "hunt": sprite(sheet, (940,936,314,318), (45,62)),
             "orbit": sprite(sheet, (626,936,312,318), (62,57)),
@@ -310,9 +353,8 @@ class Art:
     def shrine(self, s, pos, time, gate):
         image = self.ember if gate else self.portal
         # Keep edge landmarks fully visible without moving the route endpoints.
-        rect = image.get_rect(center=pos + (0, -13 if gate else 0))
-        rect.clamp_ip(s.get_clip().inflate(-6, -6))
-        p = Vec(rect.center)
+        p = shrine_center(pos, gate, s.get_clip())
+        rect = image.get_rect(center=p)
         color = FIRE if gate else self.lanes[tuple(pos)]
         pulse = math.sin(time * (5 if gate else 3))
         shade(s, (p.x, rect.bottom - 9), rect.width)
@@ -333,6 +375,55 @@ class Art:
                 v = core + unit(time * 2 + i * 2.4) * (23 - 16 * phase)
                 glow(s, v, color, 6)
                 draw.circle(s, color, v, 1)
+
+    def ember_fall(self, s, origin, attacker, keeper, time, t):
+        """The last attacker strikes, the shrine cools and the Keeper escapes."""
+        def ease(start, end):
+            u = min(1, max(0, (t-start)/(end-start)))
+            return u*u*(3-2*u)
+
+        gloom = ease(0, .38)
+        s.fill((255-int(214*gloom), 255-int(218*gloom), 255-int(186*gloom)),
+               special_flags=pg.BLEND_RGB_MULT)
+        impact = ease(.12, .18) * (1-ease(.18, .42))
+        cold = ease(.18, .59)
+        core = origin + (0, -11)
+        shade(s, origin + (0, 42), 98)
+        shrine = self.ember.copy()
+        shrine.fill((255-int(203*cold), 255-int(207*cold), 255-int(188*cold)),
+                    special_flags=pg.BLEND_RGB_MULT)
+        stamp(s, shrine, origin + (3*impact*math.sin(135*t), 3*impact))
+        glow(s, core, FIRE, int(88*(1-cold))+1)
+        if attacker:
+            lane = self.lanes[tuple(attacker.route[0])]
+            direction = (attacker.route[-1]-attacker.route[-2]).normalize()
+            foe = self.enemies[attacker.kind, lane][direction.x < 0]
+            reach = 44*(1-ease(0, .17)) + 32*ease(.18, .34)
+            pos = core - direction*reach + (0, 20-20*impact)
+            glow(s, pos, VIOLET, 40)
+            stamp(s, foe, pos)
+        if impact:
+            glow(s, core, WHITE, int(154*impact)+1)
+            draw.circle(s, GOLD, core, int(95*ease(.14,.42)), max(1, round(3*impact)))
+        # A burst of sparks falls under gravity and cools to ash.
+        for i in range(46):
+            age = (t-.16)*3.2 - (i%7)*.045
+            life = .55 + (i%9)*.1
+            if 0 < age < life:
+                v = unit(i*2.4)*(40+i%8*18) - Vec(0, 95)
+                q = core + v*age + (0, 155*age*age)
+                color = pg.Color(*GOLD).lerp((43, 29, 44), age/life)
+                draw.line(s, color, q, q-v*.03, 1+i%3)
+
+        # Pull the spirit clear of the shrine before it rises out of view.
+        refuge = origin + (110 if origin.x < s.get_width()/2 else -110, 0)
+        refuge.y = max(115, origin.y-40)
+        arc = ease(.04, .5)
+        lift = ease(.54, .91)
+        pos = keeper.lerp(refuge, arc) - (0, 65*math.sin(math.pi*arc) + (refuge.y+105)*lift)
+        self.keeper(s, pos, (), time, ())
+        light = round(255*(1-ease(.72, .96)))
+        s.fill((light,)*3, special_flags=pg.BLEND_RGB_MULT)
 
     def tower(self, s, kind, pos, rank, time):
         image = self.towers[kind,rank]
@@ -397,19 +488,18 @@ class Art:
         heart = p + (0, -11)
         pulse = math.sin(time * 4)
         glow(s, heart, FIRE, 55 + round(pulse * 4))
-        # Two fine arcs frame the face without drawing a second range ring.
-        for side in (-1, 1):
-            arc = [heart + Vec(side * 32, 0).rotate(a + side * pulse * 5)
-                   for a in range(-43, 44, 5)]
-            draw.aalines(s, GOLD, False, arc)
-            for i in range(3):
-                phase = (time * .8 + i / 3 + side * .11) % 1
-                q = heart + (side * (27 + 6 * math.sin(phase * 5)), 16 - phase * 54)
-                draw.circle(s, WHITE if i == 1 else GOLD, q, 2 if .3 < phase < .6 else 1)
-
         drift = pos.x - trail[0].x if trail else 0
-        tilt = max(-10, min(10, round(-drift * .13 + math.sin(time * 3) * 2)))
-        stamp(s, self.keeper_frames[10 + tilt], heart)
+        flame = keeper_flame(int(time * 40) % 60)
+        scale = min(1, .12 + time * 2.6)
+        tilt = max(-23, min(23, drift * .28))
+        if tilt or scale < 1:
+            flame = pg.transform.rotozoom(flame, tilt, scale)
+        stamp(s, flame, heart + Vec(0, -27 * scale).rotate(-tilt))
+        for i in range(9):
+            phase = (time * .94 + i / 9) % 1
+            q = heart + Vec((-1)**i * (20 + 6*math.sin(time*5+i)) - phase*10,
+                            9 - phase*73) * scale
+            draw.circle(s, WHITE if i % 3 == 0 else GOLD, q, 1)
 
         # A shallow arc hugs the flame, with no markers for unfilled slots.
         for i, (kind, color) in enumerate(powers):

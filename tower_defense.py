@@ -11,7 +11,7 @@ import sys
 import pygame
 from pygame.math import Vector2
 
-from emberhold_art import Art, stamp
+from emberhold_art import Art, shrine_center, stamp
 
 # ------------------------------------------------------------------ config --
 TILE = 48
@@ -24,6 +24,8 @@ FPS = 60
 
 
 DURATION = 300
+EMBER_LIVES = 10
+FALL_DURATION = 10.0
 LEVEL_TIME = f"{DURATION // 60}:{DURATION % 60:02}"
 BOSS_TIME = DURATION - 30
 BLESSING_INTERVAL = (18, 30)
@@ -126,6 +128,8 @@ def legacy_profile():
 
 
 SLOW_FACTOR = 0.45
+SLOW_IMMUNE = ("wing", "boss")
+ARMORED = ("tank", "brute")
 GOLD = (255, 195, 91)
 ICE = (115, 224, 255)
 TEXT = (247, 235, 212)
@@ -246,13 +250,13 @@ ENEMY_TYPES = {
 TOWER_TYPES = {
     "turret": dict(name="Sunspire", cost=50, damage=8, range=118, cooldown=0.35,
                    proj_speed=540, splash=0, slow=0,
-                   color=GOLD, desc="Rapid single target"),
+                   color=GOLD, desc="2x vs tanks and brutes"),
     "cannon": dict(name="Emberforge", cost=100, damage=46, range=138, cooldown=1.15,
                    proj_speed=340, splash=60, slow=0,
-                   color=(255, 150, 80), desc="Splash damage"),
+                   color=(255, 150, 80), desc="Splash · -35% vs armor"),
     "frost": dict(name="Winterheart", cost=75, damage=5, range=112, cooldown=0.55,
                   proj_speed=430, splash=0, slow=1.6,
-                  color=ICE, desc="Slows enemies"),
+                  color=ICE, desc="Slow · Emberforge +35%"),
 }
 
 
@@ -281,6 +285,7 @@ class Enemy(pygame.sprite.Sprite):
         self.pos = Vector2(self.route[0])
         self.wp_index = 1
         self.distance_traveled = 0.0
+        self.frost_timer = 0.0
         self.slow_timer = 0.0
         self.slow_factor = 1.0
         self.blade_ready = 0
@@ -295,13 +300,14 @@ class Enemy(pygame.sprite.Sprite):
         return self.route_length - self.distance_traveled
 
     def apply_slow(self, duration, factor):
-        if self.kind in ("wing", "boss"):
+        if self.kind in SLOW_IMMUNE:
             return
         if duration > self.slow_timer or factor < self.slow_factor:
             self.slow_timer = max(self.slow_timer, duration)
             self.slow_factor = min(self.slow_factor, factor)
 
     def update(self, dt):
+        self.frost_timer = max(0.0, self.frost_timer - dt)
         if self.slow_timer > 0:
             self.slow_timer = max(0.0, self.slow_timer - dt)
         factor = self.slow_factor if self.slow_timer > 0 else 1.0
@@ -416,17 +422,21 @@ class Tower:
         return int(TOWER_TYPES[self.kind]["cost"] * 0.8 * self.level)
 
     def find_target(self, enemies):
-        """Prioritize the boss, then the shortest distance to the Ember."""
+        """Spread Winterheart slows. Other towers prioritize the boss."""
         best = None
-        closest = math.inf
+        best_key = (2, math.inf)
         for enemy in enemies:
             if enemy.hp <= 0 or enemy.escaped:
                 continue
             if self.pos.distance_to(enemy.pos) <= self.range + enemy.radius:
-                if enemy.kind == "boss":
+                priority = 0
+                if self.kind == "frost":
+                    priority = int(enemy.kind in SLOW_IMMUNE or enemy.slow_timer > .35)
+                elif enemy.kind == "boss":
                     return enemy
-                if enemy.remaining < closest:
-                    closest = enemy.remaining
+                key = (priority, enemy.remaining)
+                if key < best_key:
+                    best_key = key
                     best = enemy
         return best
 
@@ -539,15 +549,24 @@ class Game:
                 if enemy.hp <= 0 or enemy.escaped:
                     continue
                 if pos.distance_to(enemy.pos) <= projectile.splash + enemy.radius:
-                    enemy.hp -= self.mastery * projectile.damage
+                    multiplier = 1
+                    if projectile.source == "cannon":
+                        # Only Winterheart marks bypass armor, even on slow-immune foes.
+                        if enemy.frost_timer > 0:
+                            multiplier = 1.35
+                        elif enemy.kind in ARMORED:
+                            multiplier = .65
+                    enemy.hp -= self.mastery * projectile.damage * multiplier
                     if projectile.slow:
                         enemy.apply_slow(projectile.slow, SLOW_FACTOR)
         else:
             if primary is not None and primary.hp > 0 and not primary.escaped:
                 self.play("hit")
-                armor = primary.kind in ("tank", "brute") and projectile.source == "turret"
-                primary.hp -= self.mastery * projectile.damage * (.35 if armor else 1)
+                pierce = primary.kind in ARMORED and projectile.source == "turret"
+                primary.hp -= self.mastery * projectile.damage * (2 if pierce else 1)
                 if projectile.slow:
+                    if projectile.source == "frost":
+                        primary.frost_timer = projectile.slow
                     primary.apply_slow(projectile.slow, SLOW_FACTOR)
             self.effects.append(Effect(pos, 10, projectile.color, 0.2))
 
@@ -616,7 +635,11 @@ class Game:
                  "retired": "The Keeper returns."}[self.state]
         seconds = int(self.elapsed)
         self.label(f"LAND {self.stage+1}   /   {self.land.name.upper()}     /     {seconds//60}:{seconds%60:02}", 94, 148, 23, GOLD)
-        self.label(title, 92, 192, 36 if self.state == "lost" else 40)
+        if self.state == "lost":
+            self.label("Defeat!", 91, 172, 64, RED)
+            self.label(title, 94, 222, 29, TEXT)
+        else:
+            self.label(title, 92, 192, 40)
         self.label(f"+{self.earned:,} XP", 92, 262, 58, ICE)
         self.label(f"{self.available:,} XP available for training", 94, 321, 26)
         if not self.saved:
@@ -669,6 +692,9 @@ class Game:
         self.menu_error = ""
         if page == "title":
             self.menu_boxes = [pygame.Rect(85, 276+i*76, 378, 60) for i in range(3)]
+            self.menu_boxes.append(pygame.Rect(85, 599, 218, 44))
+        elif page == "confirm_reset":
+            self.menu_boxes = [pygame.Rect(90, 402, 210, 54), pygame.Rect(320, 402, 270, 54)]
         elif page == "campaign":
             self.choice = min(self.cleared, len(LANDS)-1)
             self.menu_boxes = [pygame.Rect(62, 107+i*51, 610, 45) for i in range(len(LANDS))]
@@ -711,8 +737,23 @@ class Game:
                     self.open_menu("campaign")
                 elif self.choice == 1:
                     self.open_menu("training")
+                elif self.choice == 3:
+                    self.open_menu("confirm_reset")
                 else:
                     return False
+            elif self.state == "confirm_reset":
+                if self.choice == 0:
+                    self.play("back")
+                else:
+                    try:
+                        write_profile(0, dict.fromkeys(TRAINING, 0), 0)
+                    except OSError:
+                        self.play("error")
+                        self.menu_error = "Could not save the reset."
+                        return True
+                    self.reset(0)
+                    self.play("click")
+                self.open_menu()
             elif self.state == "campaign":
                 if self.choice == len(LANDS):
                     self.play("back")
@@ -773,6 +814,19 @@ class Game:
     def draw_menu(self):
         s = self.screen
         s.blit(self.cover, (0, 0))
+        if self.state == "confirm_reset":
+            draw.rect(s, (13, 30, 39), (62, 210, 556, 284), border_radius=14)
+            self.label("Reset all progress?", 90, 242, 44, TEXT)
+            self.label("Erase all XP, Keeper upgrades and campaign progress.", 90, 309, 24)
+            self.label("You'll start at Hearthvale. This cannot be undone.", 90, 342, 24, GOLD)
+            for i, box in enumerate(self.menu_boxes):
+                color = RED if i else GOLD
+                active = self.choice == i
+                draw.rect(s, color, box, 0 if active else 1, 9)
+                self.label(("Cancel", "Erase all progress")[i], *box.center, 27,
+                           INK if active else TEXT, True)
+            self.label(self.menu_error, 90, 465, 21, RED)
+            return
         if self.state == "campaign":
             self.draw_campaign()
             return
@@ -792,6 +846,10 @@ class Game:
             self.label(f"{ranks}/{len(TRAINING)*MAX_TRAINING} upgrades   /   {bonus}", 64, 115, 23, GOLD)
         for i, box in enumerate(self.menu_boxes):
             active = self.choice == i
+            if title and i == 3:
+                draw.rect(s, RED if active else (68, 98, 102), box, 2 if active else 1, 9)
+                self.label("Reset all progress", *box.center, 25, RED if active else TEXT, True)
+                continue
             draw.rect(s, (51, 44, 37) if active else (13, 30, 39), box, border_radius=9)
             draw.rect(s, GOLD if active else (68, 98, 102), box, 2 if active else 1, 9)
             if title or i >= len(TRAINING):
@@ -864,15 +922,16 @@ class Game:
         self.blessing_ready_at = 0
         self.state = "playing"
         self.elapsed = self.spawn = self.animation = 0
-        self.lives = 10
+        self.lives = EMBER_LIVES
+        self.attacker = None
         self.gold = 225
         self.earned = self.level = 0
         self.kills = self.spark_remainder = 0
         self.schedule_blessing()
-        self.wisp = Vector2(480, 360)
-        if self.wisp.distance_to(self.gate) < TILE:
-            self.wisp.y -= TILE * 1.5
-        self.goal = self.wisp.copy()
+        self.goal = Vector2(GRID_W / 2, GRID_H / 2)
+        self.origin = shrine_center(self.gate, True, pygame.Rect(0, 0, GRID_W, GRID_H))
+        self.wisp = self.origin.copy()
+        self.arriving = True
         self.trail = []
         self.pending = self.build = self.boss = None
         self.enemies = pygame.sprite.Group()
@@ -940,7 +999,15 @@ class Game:
         self.spawn += spacing / self.spawn_rate
 
     def travel(self, dt):
-        self.wisp.move_towards_ip(self.goal, 365 * dt)
+        if self.arriving and self.elapsed < .5:
+            # Lift clear of the altar until a player command takes over.
+            t = min(1, (self.elapsed + dt) / .5)
+            inward = 1 if self.origin.x < GRID_W / 2 else -1
+            self.wisp = self.origin + (inward * 96*t*t, -60*math.sin(t*2))
+        else:
+            self.wisp.move_towards_ip(self.goal, 365 * dt)
+            if self.wisp == self.goal:
+                self.arriving = False
         self.trail.append(self.wisp.copy())
         self.trail = self.trail[-14:]
         if self.pending and self.wisp == self.goal:
@@ -1097,6 +1164,15 @@ class Game:
 
     def update(self, dt):
         self.animation += dt
+        if self.state == "falling":
+            impact_time = FALL_DURATION * .16
+            if self.fall_time < impact_time <= self.fall_time + dt:
+                self.play("lost")
+            self.fall_time += dt
+            if self.fall_time >= FALL_DURATION:
+                self.state = "lost"
+                self.story_start = self.animation
+            return
         if self.state != "playing":
             return
         self.travel(dt)
@@ -1119,6 +1195,8 @@ class Game:
         self.projectiles.update(dt, self)
         for enemy in self.enemies.sprites():
             if enemy.escaped:
+                if 0 < self.lives <= enemy.escape_cost:
+                    self.attacker = enemy
                 self.play("hurt")
                 self.lives = max(0, self.lives - enemy.escape_cost)
             elif enemy.hp <= 0:
@@ -1133,7 +1211,12 @@ class Game:
                 continue
             enemy.kill()
         if not self.lives:
-            self.state = "lost"
+            self.state = "falling"
+            self.fall_time = 0.0
+            self.build = self.pending = None
+            if self.sounds:
+                pygame.mixer.fadeout(350)
+            self.save()
         elif self.elapsed >= DURATION and not self.enemies:
             self.state = "won"
             self.new_clear = self.stage == self.cleared
@@ -1142,7 +1225,7 @@ class Game:
             self.options = self.roll_blessings()
             self.blessing_ready_at = self.animation + BLESSING_DELAY
             self.state = "blessing"
-        if self.state in ("lost", "won", "blessing"):
+        if self.state in ("won", "blessing"):
             self.play(self.state)
             self.save()
 
@@ -1166,6 +1249,7 @@ class Game:
             self.notice = ""
 
     def command(self, pos):
+        self.arriving = False
         tile = pos[0] // TILE, pos[1] // TILE
         self.notice = ""
         if self.build and (tile in self.towers or tile in self.path):
@@ -1186,6 +1270,7 @@ class Game:
         self.goal = Vector2(pos)
 
     def request_upgrade(self, tower):
+        self.arriving = False
         self.build = None
         self.pending = None
         self.goal = tower.pos.copy()
@@ -1214,7 +1299,9 @@ class Game:
                 self.play("click")
             return True
         click = event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
-        if self.state in ("title", "training", "campaign"):
+        if self.state == "falling" or (self.state == "lost" and self.animation - self.story_start < .4):
+            return True
+        if self.state in ("title", "training", "campaign", "confirm_reset"):
             return self.menu_input(event, key, click)
         if self.state in ("lost", "won", "retired"):
             self.story_input(key, click, event)
@@ -1265,8 +1352,11 @@ class Game:
     def draw(self):
         if self.state in ("lost", "won", "retired"):
             self.draw_story()
+            if self.state == "lost":
+                light = min(255, int(255 * (self.animation - self.story_start) / .4))
+                self.screen.fill((light,) * 3, special_flags=pygame.BLEND_RGB_MULT)
             return
-        if self.state in ("title", "training", "campaign"):
+        if self.state in ("title", "training", "campaign", "confirm_reset"):
             self.draw_menu()
             return
         s = self.screen
@@ -1275,11 +1365,13 @@ class Game:
         s.set_clip((0,0,GRID_W,GRID_H))
         for entry in self.entries:
             self.art.shrine(s, entry, self.elapsed, False)
-        self.art.shrine(s, self.gate, self.elapsed, True)
+        if self.state != "falling":
+            self.art.shrine(s, self.gate, self.elapsed, True)
         if self.build or self.state == "paused":
             s.blit(self.art.arrows, (0,0))
         mouse = self.mouse_pos
-        keeper_bounds = self.art.keeper_frames[10].get_rect(center=self.wisp + (0, -11))
+        keeper_bounds = pygame.Rect(0, 0, 48, 70)
+        keeper_bounds.center = self.wisp + (0, -25)
         if self.state == "paused" or (self.state == "playing" and
                 0 <= mouse[0] < GRID_W and keeper_bounds.collidepoint(mouse)):
             draw.circle(s, ICE, self.wisp, self.fire_range, 1)
@@ -1302,13 +1394,28 @@ class Game:
             self.art.impact(s, effect)
         for enemy in self.enemies:
             self.art.enemy(s, enemy, self.elapsed)
+        if self.state == "falling":
+            s.set_clip(None)
+            self.panel()
+            self.art.ember_fall(s, self.origin, self.attacker, self.wisp,
+                                self.elapsed + self.fall_time, self.fall_time / FALL_DURATION)
+            return
         self.art.powers(s, self)
         for shot in self.projectiles:
             self.art.projectile(s, shot)
-        if self.goal != self.wisp:
+        if self.goal != self.wisp and not self.arriving:
             draw.circle(s,GOLD,self.goal,18 if self.pending else 7,2)
         charms = [(kind, POWERS[kind][1]) for kind in self.powers]
         self.art.keeper(s, self.wisp, self.trail, self.elapsed, charms)
+        # Keep each remaining life visible above combat effects.
+        bar = pygame.Rect(0, 0, EMBER_LIVES * 8 + 5, 13)
+        bar.midtop = (self.origin.x, self.origin.y + self.art.ember.get_height() // 2)
+        bar.clamp_ip(s.get_clip().inflate(-8, -8))
+        draw.rect(s, INK, bar, border_radius=4)
+        color = RED if self.lives <= 3 else GOLD if self.lives <= 5 else (97, 226, 151)
+        for i in range(EMBER_LIVES):
+            segment = (bar.x + 3 + i * 8, bar.y + 3, 7, 7)
+            draw.rect(s, color if i < self.lives else (66, 65, 75), segment, border_radius=1)
         if self.boss and self.boss.hp>0:
             draw.rect(s,INK,(265,10,430,45),border_radius=10)
             self.label("THE DEVOURER",480,27,22,RED,True)
@@ -1436,7 +1543,9 @@ class Game:
             if bar.inflate(0, 18).collidepoint(mouse):
                 self.label(f"Next blessing in {math.ceil(remaining)}s", center, 210, 19, ICE, True)
 
-        self.label("Place towers", center, self.buttons[0].top - 23, 27, TEXT, True)
+        heading_y = self.buttons[0].top - 23
+        self.label("Place towers", center-45, heading_y, 27, TEXT, True)
+        self.label("Keys 1–3", center+68, heading_y, 22, MUTED, True)
         hovered = None
         for i, (kind, stats) in enumerate(TOWER_TYPES.items()):
             rect = self.buttons[i]
@@ -1446,9 +1555,14 @@ class Game:
             draw.rect(s, (26, 54, 60) if hovered == kind or active else (17, 39, 47),
                       rect, border_radius=10)
             draw.rect(s, stats["color"] if active else border, rect, 2 if active else 1, 10)
-            self.label(str(i+1), rect.x+17, rect.centery, 19, MUTED, True)
-            stamp(s, self.art.tower_buttons[kind], (rect.x+49, rect.centery))
-            self.label(stats["name"], rect.x+78, rect.centery-9, 25)
+            keycap = pygame.Rect(rect.x+9, rect.centery-13, 25, 24)
+            accent = GOLD if active or hovered == kind else MUTED
+            draw.rect(s, accent, keycap.move(0, 3), border_radius=5)
+            draw.rect(s, GOLD if active else INK, keycap, border_radius=5)
+            draw.rect(s, accent, keycap, 1, 5)
+            self.label(str(i+1), *keycap.center, 23, INK if active else TEXT, True)
+            stamp(s, self.art.tower_buttons[kind], (rect.x+61, rect.centery))
+            self.label(stats["name"], rect.x+90, rect.centery-9, 25)
             self.label(str(stats["cost"]), rect.right-33, rect.centery, 25,
                        GOLD if self.gold >= stats["cost"] else MUTED, True)
 
