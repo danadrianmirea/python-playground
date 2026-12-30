@@ -14,6 +14,9 @@ WHITE = (255, 249, 218)
 VIOLET = (186, 98, 255)
 FIRE = (255, 100, 25)
 TAU = math.tau
+LANE_COLORS = ((106, 215, 237), (255, 164, 98), (166, 230, 129), (220, 153, 255))
+SHOW_TREES = False
+TREE_SPRITES = (4, 5, 6)
 draw = pg.draw
 
 
@@ -69,7 +72,7 @@ def trail_texture(size, rng):
     """Weathered soil, with broad tonal variation and fine grit."""
     ground = pg.Surface(size)
     ground.fill((85, 59, 45))
-    for scale, strength in [(64, 32), (14, 22), (4, 17), (1, 13)]:
+    for scale, strength in [(64, 32), (14, 22), (4, 10), (1, 6)]:
         w, h = (n//scale for n in size)
         noise = rng.randbytes(w*h)
         # Use a palette so that the light patches are slightly warmer.
@@ -100,7 +103,7 @@ def soil(s, routes, rng):
             draw.circle(mask, (value,)*3, p, radius+rng.randint(-2,2))
     dirt = trail_texture(size, rng)
     for p, normal in samples:
-        for _ in range(rng.randrange(4)):
+        for _ in range(rng.randrange(2)):
             offset = rng.uniform(-22,22)
             pos = p + normal * offset
             x, y = pos
@@ -108,7 +111,7 @@ def soil(s, routes, rng):
             c = rng.choice([(98,72,57),(145,110,80),(120,92,72),(160,128,95)])
             draw.ellipse(dirt, (73,54,46), (x,y,w+1,w*.6+2))
             draw.ellipse(dirt, c, (x,y-1,w+1,w*.6+1))
-        if rng.random() < .05:
+        if rng.random() < .025:
             x,y = p + normal*rng.uniform(-15,15)
             w = rng.randint(4,9)
             rock = [(x-w,y),(x-w*.6,y-4),(x+w*.4,y-5),(x+w,y),(x+2,y+4),(x-w*.6,y+3)]
@@ -126,11 +129,62 @@ def soil(s, routes, rng):
     for p, normal in samples:
         sign = rng.choice([-1,1])
         foot = p + normal * sign * rng.uniform(19,28)
-        for _ in range(rng.randint(1,4)):
+        for _ in range(rng.randint(1,2)):
             tip = foot + (rng.randint(-5,5), -rng.randint(2,7))
             draw.line(s, rng.choice([(27,56,37),(77,105,47),(97,123,55),(55,82,40)]),foot,tip)
-        if rng.random() < .12:
+        if rng.random() < .04:
             draw.circle(s, (217,155,73),foot,1)
+
+
+def lane_tint(image, color):
+    """Add a soft colored rim while preserving the original sprite's alpha."""
+    result = image.copy()
+    bounds = image.get_rect()
+    for x in range(image.get_width()):
+        for y in range(image.get_height()):
+            pixel = image.get_at((x, y))
+            if not pixel.a:
+                continue
+            edge = any(not bounds.collidepoint(x+dx, y+dy) or
+                       image.get_at((x+dx, y+dy)).a < 80
+                       for dx, dy in ((-1,0),(1,0),(0,1),(0,-1)))
+            amount = .65 if edge else .19
+            tint = pg.Color(*(round(c*pixel.a/255) for c in color), pixel.a)
+            result.set_at((x,y), pixel.lerp(tint, amount))
+    return result
+
+
+def route_markers(routes, colors, tile):
+    # Shared segments get a single group of chevrons in travel order.
+    segments = {}
+    for route in routes:
+        color = colors[tuple(route[0])]
+        for a,b in zip(route, route[1:]):
+            lanes = segments.setdefault((tuple(a),tuple(b)), [])
+            if color not in lanes:
+                lanes.append(color)
+    markers = []
+    crossings = set()
+    for start, end in segments:
+        a, b = Vec(start), Vec(end)
+        if a.x != b.x:
+            for c, d in segments:
+                if c[0] == d[0] and min(a.x,b.x) < c[0] < max(a.x,b.x) and min(c[1],d[1]) < a.y < max(c[1],d[1]):
+                    crossings.add((c[0], a.y))
+    for (start,end), lanes in segments.items():
+        a, b = Vec(start), Vec(end)
+        forward = (b-a).normalize()
+        side = forward.rotate(90)*6
+        length = round(a.distance_to(b)/tile)
+        count = max(1, round(length/2.5))
+        for i in range(count):
+            point = a.lerp(b, (i+.5)/count)
+            if any(point.distance_to(crossing) < tile*.43 for crossing in crossings):
+                point += forward * (tile*.5)
+            for j,color in enumerate(lanes):
+                p = point + forward * (j-(len(lanes)-1)/2)*11
+                markers.append((color, [p+side-forward*4, p+forward*4, p-side-forward*4]))
+    return markers
 
 
 class Art:
@@ -142,7 +196,7 @@ class Art:
         sizes = [(32,51),(51,53),(51,52),(34,31),
                  (42,62),(61,56),(57,55),(30,24),
                  (30,32),(36,29),(37,40),(45,39),
-                 (48,48),(94,90),(30,27),(17,24)]
+                 (48,48),(94,90),(23,21),(15,21)]
         rows = [0,313,620,934,1254]
         for i, size in enumerate(sizes):
             row, col = divmod(i, 4)
@@ -160,7 +214,10 @@ class Art:
         self.enemies = {}
         for i, kind in enumerate(("grunt","runner","tank","wing","brute","boss"), 8):
             img = self.sprites[i]
-            self.enemies[kind] = (img, pg.transform.flip(img, True, False))
+            for color in LANE_COLORS:
+                variant = img if kind == "boss" else lane_tint(img, color)
+                self.enemies[kind,color] = (variant, pg.transform.flip(variant, True, False))
+        self.tower_icons = {}
         self.towers = {}
         sheet = load("towers").convert_alpha()
         for row, kind in enumerate(("turret","cannon","frost")):
@@ -169,6 +226,8 @@ class Art:
                 y = (0,394,774,1254)
                 bounds = (x[col],y[row],x[col+1]-x[col],y[row+1]-y[row])
                 width = ((24,35,46),(32,40,47),(27,38,47))[row][col]
+                if col == 0:
+                    self.tower_icons[kind] = sprite(sheet, bounds, (width * 2, 68))
                 self.towers[kind,col+1] = sprite(sheet,bounds,(width,34+col*7))
         self.forest = []
         self.motes = []
@@ -177,42 +236,45 @@ class Art:
         # Keep art generation independent of combat RNG and blessing rolls.
         rng = random.Random(str(routes))
         ground = pg.transform.smoothscale(pg.transform.flip(self.grass, rng.randrange(2), rng.randrange(2)),size)
+        # Soften the grass without blurring the path or interactive sprites.
+        wash = pg.Surface(size)
+        wash.fill((15, 44, 44))
+        wash.set_alpha(66)
+        ground.blit(wash, (0, 0))
         soil(ground, routes, rng)
         self.forest.clear()
         cols, rows = size[0]//tile, size[1]//tile
-        groves = [Vec(rng.randrange(cols),rng.randrange(rows)) for _ in range(16)]
+        groves = [Vec(rng.randrange(cols),rng.randrange(rows)) for _ in range(9)]
         for y in range(rows):
             for x in range(cols):
                 if (x,y) in path:
                     continue
                 edge = x in (0, cols-1) or y in (0, rows-1)
-                dense = edge or any(g.distance_to((x,y)) < 1.8 for g in groves)
-                if rng.random() > (.85 if dense else .23):
+                dense = edge or any(g.distance_to((x,y)) < 1.55 for g in groves)
+                if rng.random() > (.72 if dense else .12):
                     continue
                 index = rng.choice((4,4,5,5,6,6,7,3) if dense else (3,4,7,7))
-                original = self.sprites[index]
-                scale = rng.uniform(.78,1.22) if dense else rng.uniform(.55,.82)
-                img = pg.transform.smoothscale_by(original,scale)
+                scale = rng.uniform(.74,1.02) if dense else rng.uniform(.5,.72)
                 pos = Vec((x+.5)*tile+rng.randint(-12,12),(y+.5)*tile+rng.randint(-12,12))
-                if dense and index in (4,5,6) and rng.random() < .7:
-                    undergrowth = self.sprites[rng.choice((4, 7, 7, 3))]
-                    self.forest.append(((x,y),pos+(rng.choice((-15,15)),12),
-                                        pg.transform.smoothscale_by(undergrowth,.66)))
-                self.forest.append(((x,y),pos,img))
+                if dense and index in TREE_SPRITES and rng.random() < .32:
+                    undergrowth = rng.choice((4, 7, 7, 3))
+                    offset = (rng.choice((-15,15)),12)
+                    if SHOW_TREES or undergrowth not in TREE_SPRITES:
+                        img = pg.transform.smoothscale_by(self.sprites[undergrowth], .66)
+                        self.forest.append(((x,y),pos+offset,img))
+                if SHOW_TREES or index not in TREE_SPRITES:
+                    img = pg.transform.smoothscale_by(self.sprites[index], scale)
+                    self.forest.append(((x,y),pos,img))
         self.forest.sort(key=lambda plant: plant[1].y)
-        # Direction markers appear only while choosing where to build.
-        self.directions = []
-        for route in routes:
-            for a,b in zip(route, route[1:]):
-                count = max(1, round(a.distance_to(b)/(tile*3)))
-                forward = (b-a).normalize()
-                for i in range(count):
-                    point = a.lerp(b, (i+.5)/count)
-                    side = forward.rotate(90)*4
-                    self.directions.append([point+side-forward*3,point+forward*3,point-side-forward*3])
+        entries = dict.fromkeys(tuple(route[0]) for route in routes)
+        self.lanes = dict(zip(entries, LANE_COLORS))
+        markers = route_markers(routes, self.lanes, tile)
+        self.arrows = pg.Surface(size, pg.SRCALPHA)
+        for color, points in markers:
+            draw.lines(self.arrows, (*color, 175), False, points, 2)
 
         self.motes = [(Vec(rng.randrange(size[0]),rng.randrange(size[1])),rng.random()*TAU)
-                      for _ in range(38)]
+                      for _ in range(15)]
         self.ground = ground
         self.forest_count = -1
         self.woodland = ground.copy()
@@ -220,10 +282,13 @@ class Art:
     def landscape(self, s, towers, time):
         if self.forest_count != len(towers):
             self.woodland.blit(self.ground,(0,0))
+            # Leave breathing room around constructed defenses.
             for tile,p,img in self.forest:
-                if tile not in towers:
+                if tile not in towers and all(p.distance_squared_to(t.pos) > 42**2 for t in towers.values()):
                     shade(self.woodland,p+(0,img.get_height()*.27),img.get_width())
                     stamp(self.woodland,img,p)
+            self.woodland.fill((211, 221, 227), special_flags=pg.BLEND_RGB_MULT)
+            self.woodland.blit(self.arrows, (0,0))
             self.forest_count = len(towers)
         s.blit(self.woodland,(0,0))
         for pos, phase in self.motes:
@@ -236,13 +301,13 @@ class Art:
     def shrine(self, s, pos, time, gate):
         bounds = s.get_clip()
         p = Vec(max(26, min(pos.x, bounds.right-26)), max(27,min(pos.y,bounds.bottom-27)))
-        color = FIRE if gate else VIOLET
+        color = FIRE if gate else self.lanes[tuple(pos)]
         shade(s,p+(0,13),52)
         glow(s,p,color,55)
         stamp(s,self.sprites[1 if gate else 2],p)
         core = p+(0,-9 if gate else 2)
-        glow(s,core,(125,69,8) if gate else (86,15,113),20+int(4*math.sin(time*6)))
-        for i in range(9):
+        glow(s,core,(125,69,8) if gate else color,20+int(4*math.sin(time*6)))
+        for i in range(5):
             phase = (time*.68+i*.37)%1
             if gate:
                 v = core + (math.sin(i*17+time*3)*13,-phase*27)
@@ -260,7 +325,8 @@ class Art:
 
     def enemy(self, s, enemy, time):
         p, kind = enemy.pos, enemy.kind
-        img = self.enemies[kind][enemy.route[enemy.wp_index].x < p.x]
+        color = self.lanes[tuple(enemy.route[0])]
+        img = self.enemies[kind,color][enemy.route[enemy.wp_index].x < p.x]
         w,h = img.get_size()
         flying = kind in ("wing", "boss")
         bob = math.sin(time*6+p.x*.03)*4 if flying else math.sin(enemy.distance_traveled*.32)*1.4
@@ -288,7 +354,7 @@ class Art:
         drift = (p.x-trail[0].x) if trail else 0
         tilt = max(-10, min(10, round(drift*.11+math.sin(time*4)*1.5)))
         stamp(s,self.keeper_frames[10+tilt],p+(-tilt*.55,-11))
-        for i in range(10):
+        for i in range(6):
             phase = (time*.9+i*.13)%1
             q = p + (math.cos(i*13+time*3)*19,-phase*42+6)
             draw.circle(s,GOLD if i%2 else WHITE,q,1)
@@ -301,27 +367,26 @@ class Art:
             glow(s,p,(24,180,111),22)
             stamp(s,self.seekers[round((direction.angle_to((0,1)))/12)%30],p)
         elif shot.source in ("wisp","cannon"):
-            for i in range(5,0,-1):
+            for i in range(3,0,-1):
                 q = p-direction*i*4
                 glow(s,q,(109,30,3),14-i)
                 draw.circle(s,FIRE,q,6-i)
-            glow(s,p,FIRE,20)
+            glow(s,p,FIRE,14)
             draw.circle(s,GOLD,p,6)
             draw.circle(s,WHITE,p,4)
         else:
             tail = p-direction*14
-            draw.line(s,shot.color,tail,p,4)
+            draw.line(s,shot.color,tail,p,2)
             draw.aaline(s,WHITE,tail,p)
-            glow(s,p,shot.color,13)
+            glow(s,p,shot.color,8)
 
     def powers(self, s, game):
         for p, angle in game.blades():
             radial = p-game.wisp
             sign = 1 if radial.length_squared() < 10000 else -1
-            arc = [game.wisp+radial.rotate(-i*sign*4) for i in range(6)]
-            for i in range(5):
-                draw.line(s, (255-24*i,182-24*i,52),arc[i],arc[i+1], max(1,4-i))
-            glow(s,p,(146,78,10),22)
+            tail = game.wisp + radial.rotate(-sign*10)
+            draw.aaline(s, (205,144,55), tail, p)
+            glow(s,p,(105,59,8),17)
             stamp(s,self.blades[round(-math.degrees(angle)*sign/12)%30],p)
         for path, life in game.bolts:
             for a,b in zip(path, path[1:]):
@@ -331,15 +396,14 @@ class Art:
                 for i in range(1,9):
                     points.append(a.lerp(b,i/9)+normal*math.sin(i*17+int(life*28))*min(9,delta.length()*.1))
                 points.append(b)
-                for index in (3,6):
-                    q = points[index]
-                    side = normal*(14 if index==3 else -14)
-                    draw.lines(s,VIOLET,False,[q,q+side,q+side*1.5+delta*.14],1)
-                draw.lines(s,(123,61,243),False,points,5)
-                draw.lines(s,(215,172,255),False,points,3)
+                q = points[3]
+                side = normal*10
+                draw.lines(s,VIOLET,False,[q,q+side,q+side*1.5+delta*.14],1)
+                draw.lines(s,(123,61,243),False,points,3)
+                draw.aalines(s,(215,172,255),False,points)
                 if life > .06:
                     draw.aalines(s,WHITE,False,points)
-                glow(s,b,VIOLET,30)
+                glow(s,b,VIOLET,19)
         for pos, delay, _, radius in game.meteors:
             box = pg.Rect(0,0,radius*2,radius*2)
             box.center = pos
@@ -365,33 +429,38 @@ class Art:
         extent = effect.radius
         r = max(1,round(extent*(1-fade**3)))
         color = tuple(int(c*(1-age*.66)) for c in tint)
+        # Frequent splash hits share the same space. Keep large rings for
+        # named abilities, and use short, local sparks for ordinary impacts.
+        if effect.kind is None:
+            if age > .55:
+                return
+            r = min(r, 24)
+            extent = min(extent, 30)
         if extent >= 40:
             # One soft flash at the center, then a thinning wave of shards.
             if age < .45:
                 glow(s,p,tint, min(50, int(extent)))
             if effect.kind == "nova":
                 draw.circle(s,color,p,r,2)
-                draw.circle(s,color,p,int(r*.94),1)
                 for i in range(6):
                     d = unit(i*TAU/6 + math.pi/6)
                     for side in (-1, 1):
                         joint = p + d*r*.66
                         draw.aaline(s,color,joint,joint + d.rotate(side*45)*r*.23)
                     draw.aaline(s,color,p+d*r*.42,p+d*r*.9)
-                for i in range(30):
-                    d = unit(i*TAU/30)
+                for i in range(18):
+                    d = unit(i*TAU/18)
                     tip = p+d*r
                     base = tip - d*(16 if i%2 else 29)*fade
                     side = d.rotate(90)*5*fade
                     draw.polygon(s,color,[base+side,tip,base-side])
                     if age < .65:
                         draw.aaline(s,WHITE,base,tip)
-            elif age < .75:
-                if effect.kind == "meteor":
-                    for i in range(12):
-                        d = unit(i*TAU/12)
-                        jag = d.rotate(90)*r*.08
-                        draw.lines(s,color,False,[p+d*12,p+d*r*.35+jag,
+            elif effect.kind == "meteor" and age < .65:
+                for i in range(7):
+                    d = unit(i*TAU/7)
+                    jag = d.rotate(90)*r*.08
+                    draw.lines(s,color,False,[p+d*12,p+d*r*.35+jag,
                                    p+d*r*.56-jag,p+d*r*.84],max(1,int(3*fade)))
                 box = pg.Rect(0,0,2*r,2*r)
                 box.center = p
@@ -400,7 +469,7 @@ class Art:
                     draw.arc(s,color,box,a,a+.65, max(1,int(3*fade)))
         elif age < .5:
             glow(s,p,tint,16)
-        for i in range(6 if extent < 40 else 17):
+        for i in range(3 if extent < 40 else 9):
             d = unit(i*2.4+p.x)
             tip = p+d*(r*(.45+.55*(i*7%11)/10))
             draw.line(s,color,tip,tip-d*(1+7*fade),2 if fade>.5 else 1)

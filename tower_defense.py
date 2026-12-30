@@ -1,7 +1,9 @@
 """Emberhold. Click to guide the Keeper, launch fireballs and build defenses."""
 from pathlib import Path
+import asyncio
 import json
 import math
+import os
 import random
 import sys
 
@@ -24,7 +26,100 @@ DURATION = 600
 OPENING_DIFFICULTY_SECONDS = 90
 BOSS_TIME = 570
 BLESSING_DELAY = 0.6
-SAVE = Path(__file__).with_name("emberhold_xp.txt")
+WEB = sys.platform == "emscripten"
+
+
+def profile_path():
+    if WEB:
+        return Path("emberhold.profile.v1")
+    if sys.platform == "win32":
+        root = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        return root / "Emberhold" / "profile.json"
+    root = Path(os.getenv("XDG_DATA_HOME", ""))
+    if not root.is_absolute():
+        root = Path.home() / ".local" / "share"
+    return root / "emberhold" / "profile.json"
+
+
+PROFILE = profile_path()
+
+
+def read_save(path):
+    if WEB:
+        import platform
+        try:
+            value = platform.window.localStorage.getItem(path.name)
+        except Exception as error:
+            raise OSError("Browser storage unavailable") from error
+        if value is None:
+            raise FileNotFoundError(path.name)
+        return value
+    return path.read_text()
+
+
+def write_save(path, value):
+    if WEB:
+        import platform
+        try:
+            platform.window.localStorage.setItem(path.name, value)
+        except Exception as error:
+            raise OSError("Browser storage unavailable") from error
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix(".tmp")
+        temp.write_text(value)
+        temp.replace(path)
+
+
+def write_profile(xp, training):
+    write_save(PROFILE, json.dumps({"xp": xp, "training": training}, indent=2))
+
+
+def load_profile():
+    try:
+        data = json.loads(read_save(PROFILE))
+    except FileNotFoundError:
+        data = legacy_profile()
+        if data is None:
+            return 0, dict.fromkeys(TRAINING, 0)
+        migrate = True
+    else:
+        migrate = False
+
+    if not isinstance(data, dict) or type(data.get("xp")) is not int or data["xp"] < 0:
+        raise ValueError("Invalid XP")
+    levels = data.get("training")
+    if not isinstance(levels, dict):
+        raise ValueError("Invalid training")
+    training = {stat: levels.get(stat, 0) for stat in TRAINING}
+    if any(type(n) is not int or not 0 <= n <= MAX_TRAINING for n in training.values()):
+        raise ValueError("Invalid training level")
+    if migrate:
+        write_profile(data["xp"], training)
+    return data["xp"], training
+
+
+def legacy_profile():
+    # Keep XP and purchases from the same installation together.
+    if WEB:
+        roots = [Path(".")]
+    else:
+        roots = [Path.home() / ".emberhold"]
+        if not getattr(sys, "frozen", False):
+            roots.append(Path(__file__).parent)
+    for root in roots:
+        try:
+            xp = int(read_save(root / "emberhold_xp.txt"))
+        except FileNotFoundError:
+            continue
+        try:
+            training = json.loads(read_save(root / "emberhold_training.json"))
+        except FileNotFoundError:
+            training = {}
+        return {"xp": xp, "training": training}
+    return None
+
+
 SLOW_FACTOR = 0.45
 GOLD = (255, 195, 91)
 ICE = (115, 224, 255)
@@ -45,10 +140,10 @@ def generate_routes(style=None):
     left, right = pick(2, 4), pick(15, 17)
     mid = pick(6, 8)
     if style == "Twin lanes":
-        # Separate Ember gates share the same life pool.
+        # Keep the lanes separate until they meet at the Ember.
         paths = [[(0,y),(left,y),(left,bend),(x,bend),(x,y),(right,y),
-                  (right,bend),(19,bend)]
-                 for y,bend,x in [(top,6,pick(8,11)),(bottom,8,pick(8,11))]]
+                  (right,bend),(19,bend),(19,7)]
+                 for y,bend,x in [(top,5,pick(8,11)),(bottom,9,pick(8,11))]]
     elif style == "Fork":
         # Both entrances feed both branches. Alternate entrances on each spawn.
         split = pick(7, 9)
@@ -70,10 +165,10 @@ def generate_routes(style=None):
         paths = [[(0,y),(left,y),(left,bend),(x,bend),(x,y),(right,y),
                   (right,7),(19,7)] for y,bend in [(top,5),(bottom,9)]]
     elif style == "Crossroads":
-        x, y = pick(6,8), pick(11,13)
+        x = pick(6,8)
         paths = [[(0,4),(left,4),(left,10),(right,10),(right,4),(19,4)],
                  [(x,0),(x,top),(right+1,top),(right+1,mid),
-                  (left-1,mid),(left-1,bottom),(y,bottom),(y,14)]]
+                  (left-1,mid),(left-1,bottom),(19,bottom),(19,4)]]
     elif style == "Citadel":
         # Opposing pairs spiral in from all four edges.
         x = pick(9,10)
@@ -86,6 +181,8 @@ def generate_routes(style=None):
         raise ValueError(style)
     if len({path[0] for path in paths}) < 2:
         raise ValueError(f"{style} requires at least two entrances")
+    if len({path[-1] for path in paths}) != 1:
+        raise ValueError(f"{style} requires one shared Ember")
     flip_x, flip_y = random.getrandbits(1), random.getrandbits(1)
     return style, [[(19-x if flip_x else x, 14-y if flip_y else y)
                     for x,y in path] for path in paths]
@@ -308,7 +405,7 @@ class Tower:
         return int(TOWER_TYPES[self.kind]["cost"] * 0.8 * self.level)
 
     def find_target(self, enemies):
-        """Prioritize the boss, then the shortest distance to any Ember."""
+        """Prioritize the boss, then the shortest distance to the Ember."""
         best = None
         closest = math.inf
         for enemy in enemies:
@@ -341,7 +438,6 @@ class Tower:
 # ---------------------------------------------------------------------- game
 WISP = dict(name="Keeper", color=(255, 117, 69), damage=20, range=157,
             cooldown=.65, splash=0, slow=0)
-PROFILE = SAVE.with_name("emberhold_training.json")
 MAX_TRAINING = 10
 TRAINING = {
     "damage": ("Fireball damage", 6, "per hit"),
@@ -448,27 +544,9 @@ class Game:
         self.logo = pygame.font.SysFont("dejavuserif,georgia", 65, bold=True)
         self.story_action = pygame.Rect(94, 470, 496, 60)
         self.story_back = pygame.Rect(88, 548, 190, 45)
-        self.load_training()
         self.action_box = pygame.Rect(976, 628, 288, 54)
         self.reset()
         self.open_menu()
-
-    def load_training(self):
-        self.training = dict.fromkeys(TRAINING, 0)
-        self.training_error = False
-        try:
-            data = json.loads(PROFILE.read_text())
-            if not isinstance(data, dict):
-                raise ValueError
-            for stat in TRAINING:
-                value = data.get(stat, 0)
-                if type(value) is not int or not 0 <= value <= MAX_TRAINING:
-                    raise ValueError
-                self.training[stat] = value
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError):
-            self.training_error = True
 
     @property
     def available(self):
@@ -482,7 +560,7 @@ class Game:
 
     def training_hint(self):
         if self.training_error:
-            return "Cannot read upgrades"
+            return "Cannot read profile"
         cost = self.next_cost
         if cost is None:
             return "Keeper fully trained"
@@ -536,9 +614,7 @@ class Game:
         updated = dict(self.training)
         updated[stat] += 1
         try:
-            temp = PROFILE.with_suffix(".tmp")
-            temp.write_text(json.dumps(updated, indent=2))
-            temp.replace(PROFILE)
+            write_profile(self.legacy + self.earned, updated)
         except OSError:
             self.menu_error = "Could not save upgrade"
             return
@@ -628,19 +704,22 @@ class Game:
                           (box.x+262+j*17, box.y+29, 13, 14), border_radius=2)
             price = "MAX" if n == MAX_TRAINING else f"{cost} XP"
             self.label(price, box.right-80, box.centery, 26, GOLD if self.available >= cost else MUTED, True)
-        error = "Cannot read upgrades" if self.training_error else self.menu_error
+        error = "Cannot read profile" if self.training_error else self.menu_error
         self.label(error or "Up / Down to select     Enter to confirm     M for sound", 66, 672, 21, RED if error else TEXT)
 
     def reset(self):
         try:
-            self.legacy = max(0, int(SAVE.read_text()))
+            self.legacy, self.training = load_profile()
+            self.training_error = False
         except (ValueError, OSError):
             self.legacy = 0
+            self.training = dict.fromkeys(TRAINING, 0)
+            self.training_error = True
         self.style, paths = generate_routes()
         self.path = set().union(*(build_path_tiles(path) for path in paths))
         self.routes = [list(map(tile_center, path)) for path in paths]
         self.entries = [tile_center(tile) for tile in dict.fromkeys(path[0] for path in paths)]
-        self.gates = [tile_center(tile) for tile in dict.fromkeys(path[-1] for path in paths)]
+        self.gate = self.routes[0][-1]
         self.spawn_count = 0
         self.art.terrain((GRID_W, GRID_H), TILE, self.routes, self.path)
         self.buffs = {k: dict(damage=1, cooldown=1, range=0,
@@ -655,6 +734,7 @@ class Game:
         self.bolts = []
         self.meteors = []
         self.options = []
+        self.blessing_counts = {}
         self.blessing_ready_at = 0
         self.state = "playing"
         self.elapsed = self.spawn = self.animation = 0
@@ -662,7 +742,7 @@ class Game:
         self.gold = 225
         self.xp = self.earned = self.level = 0
         self.wisp = Vector2(480, 360)
-        if any(self.wisp.distance_to(gate) < TILE for gate in self.gates):
+        if self.wisp.distance_to(self.gate) < TILE:
             self.wisp.y -= TILE * 1.5
         self.goal = self.wisp.copy()
         self.trail = []
@@ -677,7 +757,9 @@ class Game:
     def save(self):
         if self.earned:
             try:
-                SAVE.write_text(str(self.legacy + self.earned))
+                if self.training_error:
+                    raise OSError("Cannot overwrite unreadable profile")
+                write_profile(self.legacy + self.earned, self.training)
                 self.saved = True
             except OSError:
                 self.saved = False
@@ -715,9 +797,10 @@ class Game:
             self.gold -= cost
             self.play("build")
             self.effects.append(Effect(self.goal, 35, tower.color))
-            # Hover between tiles so the finished structure stays visible.
-            self.goal = tower.pos + (24 if tower.pos.x < GRID_W/2 else -24,
-                                     24 if tower.pos.y < GRID_H/2 else -24)
+            if kind != "upgrade":
+                # Step aside after construction, but stay at a right-click destination.
+                self.goal = tower.pos + (24 if tower.pos.x < GRID_W/2 else -24,
+                                         24 if tower.pos.y < GRID_H/2 else -24)
             self.pending = None
             self.notice = ""
 
@@ -734,8 +817,8 @@ class Game:
         if len(self.powers) >= POWER_LIMIT:
             new = []
         upgrades = [(k, "power") for k, n in self.powers.items() if n < len(POWERS[k][2])]
-        stats = [(k, stat) for k, unit in UNITS.items() for stat in TRAITS
-                 if (k == "wisp" or unit[stat]) and self.buffs[k][stat] < STAT_LIMITS[stat]]
+        stats = [(kind, stat) for kind, unit in UNITS.items() for stat in TRAITS
+                 if (kind == "wisp" or unit[stat]) and self.buffs[kind][stat] < STAT_LIMITS[stat]]
         picks = [random.choice(stats)]
         if upgrades and (self.level < 4 or random.random() < .72):
             picks.append(random.choice(upgrades))
@@ -886,7 +969,6 @@ class Game:
             self.save()
 
     def choose(self, index):
-        kind = list(TOWER_TYPES)[index]
         if self.state == "blessing":
             kind, stat = self.options[index]
             if stat == "power":
@@ -894,11 +976,13 @@ class Game:
                 self.next_cast[kind] = self.elapsed
             else:
                 self.buffs[kind][stat] += TRAITS[stat][1]
+                key = (kind, stat)
+                self.blessing_counts[key] = self.blessing_counts.get(key, 0) + 1
             self.xp -= self.needed
             self.level += 1
             self.state = "playing"
         else:
-            self.build = kind
+            self.build = list(TOWER_TYPES)[index]
             self.notice = ""
 
     def command(self, pos):
@@ -919,6 +1003,8 @@ class Game:
 
     def request_upgrade(self, tower):
         self.build = None
+        self.pending = None
+        self.goal = tower.pos.copy()
         cost = tower.upgrade_cost
         if cost is None:
             self.notice = "Fully upgraded"
@@ -927,7 +1013,6 @@ class Game:
         else:
             self.notice = ""
             self.pending = "upgrade", tower.tile
-            self.goal = tower.pos.copy()
 
     def handle_event(self, event):
         if event.type == pygame.QUIT:
@@ -967,6 +1052,8 @@ class Game:
             tower = self.towers.get((x // TILE, y // TILE))
             if tower:
                 self.request_upgrade(tower)
+            elif x < GRID_W:
+                self.command(event.pos)
             else:
                 self.pending = self.build = None
                 self.notice = ""
@@ -993,11 +1080,9 @@ class Game:
         s.set_clip((0,0,GRID_W,GRID_H))
         for entry in self.entries:
             self.art.shrine(s, entry, self.elapsed, False)
-        for gate in self.gates:
-            self.art.shrine(s, gate, self.elapsed, True)
+        self.art.shrine(s, self.gate, self.elapsed, True)
         if self.build or self.state == "paused":
-            for chevron in self.art.directions:
-                draw.lines(s, (225, 186, 128), False, chevron, 2)
+            s.blit(self.art.arrows, (0,0))
         if self.state == "paused":
             draw.circle(s, ICE, self.wisp, WISP["range"] + self.buffs["wisp"]["range"], 1)
         mouse = self.mouse_pos
@@ -1013,13 +1098,13 @@ class Game:
                 self.art.tower(s, self.build, tile_center(tile), 1, self.elapsed)
         for tower in self.towers.values():
             self.art.tower(s, tower.kind, tower.pos, tower.level, self.elapsed)
+        for effect in self.effects:
+            self.art.impact(s, effect)
         for enemy in self.enemies:
             self.art.enemy(s, enemy, self.elapsed)
         self.art.powers(s, self)
         for shot in self.projectiles:
             self.art.projectile(s, shot)
-        for effect in self.effects:
-            self.art.impact(s, effect)
         if self.goal != self.wisp:
             draw.circle(s,GOLD,self.goal,18 if self.pending else 7,2)
         self.art.keeper(s, self.wisp, self.trail, self.elapsed)
@@ -1050,7 +1135,7 @@ class Game:
                     preview = "Final form" if rank == 3 else "Power upgrade"
             else:
                 unit = UNITS[kind]
-                heading = unit["name"].upper()
+                heading = "FIREBALL" if kind == "wisp" else f"ALL {unit['name'].upper()}S"
                 color = unit["color"]
                 name, gain, detail = TRAITS[stat]
                 value = self.buffs[kind][stat]
@@ -1071,7 +1156,9 @@ class Game:
             center = Vector2(x,y+110)
             draw.circle(s,INK,center,44)
             draw.circle(s,color,center,44,1)
-            if kind in self.art.power_icons:
+            if kind in TOWER_TYPES:
+                stamp(s, self.art.tower_icons[kind], center)
+            elif kind in self.art.power_icons:
                 stamp(s, self.art.power_icons[kind], center)
             elif kind == "meteor":
                 for dx in (-10,0,10):
@@ -1097,7 +1184,12 @@ class Game:
                     draw.circle(s,color,center,23,2)
             self.label(name,x,y+189,36,TEXT,True)
             self.label(detail,x,y+226,25,color,True)
-            self.label(preview,x,y+270,23,MUTED,True)
+            if kind in TOWER_TYPES:
+                count = self.blessing_counts.get((kind, stat), 0)
+                self.label(preview, x, y+255, 23, TEXT, True)
+                self.label(f"Times picked this run   {count}", x, y+284, 20, MUTED, True)
+            else:
+                self.label(preview,x,y+270,23,MUTED,True)
         for i, (kind, rank) in enumerate(self.powers.items()):
             name, color, _ = POWERS[kind]
             x = 640 + (i-(len(self.powers)-1)/2)*212
@@ -1204,11 +1296,11 @@ class GameWindow:
     """Keep simulation and input in the same coordinates at any window size."""
 
     def __init__(self):
-        size = window_size(pygame.display.get_desktop_sizes()[0])
-        self.window = pygame.display.set_mode(size, pygame.RESIZABLE)
+        size = (WIDTH, HEIGHT) if WEB else window_size(pygame.display.get_desktop_sizes()[0])
+        self.window = pygame.display.set_mode(size, 0 if WEB else pygame.RESIZABLE)
         self.canvas = pygame.Surface((WIDTH, HEIGHT)).convert()
         self.minimized = False
-        if size != DEFAULT_RESOLUTION and pygame.display.get_driver() != "dummy":
+        if not WEB and size != DEFAULT_RESOLUTION and pygame.display.get_driver() != "dummy":
             from pygame._sdl2.video import Window
             self.native = Window.from_display_module()
             self.native.maximize()
@@ -1251,16 +1343,23 @@ class GameWindow:
         pygame.display.flip()
 
 
-def main():
+async def main():
     pygame.init()
     pygame.display.set_caption("Emberhold")
     display = GameWindow()
     game = Game(display.canvas)
     clock = pygame.time.Clock()
 
+    if WEB:
+        import platform
+        display.present(game)
+        platform.window.gameReady()
+
     running = True
     while running:
-        dt = min(clock.tick(FPS) / 1000.0, 0.05)
+        if WEB:
+            await asyncio.sleep(0)
+        dt = min(clock.tick(0 if WEB else FPS) / 1000.0, 0.05)
         for event in pygame.event.get():
             if not display.handle_event(game, event):
                 running = False
@@ -1275,4 +1374,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
