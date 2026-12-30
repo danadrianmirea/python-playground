@@ -35,7 +35,11 @@ class BlessingTests(unittest.TestCase):
             else:
                 self.assertTrue(all(stat == "power" for kind, stat in player.options))
             player.choose(0)
-        self.assertEqual(times, [20, 40, 60, 80, 100])
+        self.assertTrue(9 <= len(times) <= 16)
+        gaps = [b - a for a, b in zip([0] + times, times)]
+        self.assertTrue(all(18 <= gap <= 30 for gap in gaps))
+        self.assertGreater(len(set(gaps)), 1)
+        self.assertEqual(player.next_blessing, game.DURATION)
 
 
 if __name__ == "__main__":

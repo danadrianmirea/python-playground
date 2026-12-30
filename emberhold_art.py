@@ -224,6 +224,7 @@ class Art:
                 variant = img if kind == "boss" else lane_tint(img, color)
                 self.enemies[kind,color] = (variant, pg.transform.flip(variant, True, False))
         self.tower_icons = {}
+        self.tower_buttons = {}
         self.towers = {}
         sheet = load("towers").convert_alpha()
         for row, kind in enumerate(("turret","cannon","frost")):
@@ -231,10 +232,12 @@ class Art:
                 x = (0,407,805,1254)
                 y = (0,394,774,1254)
                 bounds = (x[col],y[row],x[col+1]-x[col],y[row+1]-y[row])
-                width = ((24,35,46),(32,40,47),(27,38,47))[row][col]
                 if col == 0:
-                    self.tower_icons[kind] = sprite(sheet, bounds, (width * 2, 68))
-                self.towers[kind,col+1] = sprite(sheet,bounds,(width,34+col*7))
+                    self.tower_icons[kind] = sprite(sheet, bounds, ((48,64,54)[row], 68))
+                    self.tower_buttons[kind] = sprite(sheet, bounds, ((33,42,36)[row], 46))
+                # Grow upward while keeping the footprint within one tile.
+                width = ((37,43,48),(43,46,48),(39,44,48))[row][col]
+                self.towers[kind,col+1] = sprite(sheet, bounds, (width, 54 + col*8))
         self.forest = []
         self.motes = []
 
@@ -333,8 +336,10 @@ class Art:
 
     def tower(self, s, kind, pos, rank, time):
         image = self.towers[kind,rank]
-        p = pos + (0, 14-image.get_height()/2+rank)
-        shade(s,pos+(0,10),image.get_width()+6)
+        # Keep spires on the northern border inside the battlefield.
+        base = max(pos.y + 20, image.get_height())
+        p = Vec(pos.x, base - image.get_height()/2)
+        shade(s, (pos.x, base-6), image.get_width()+6)
         stamp(s,image,p)
         tint = {"turret":(90,57,4),"cannon":(128,26,2),"frost":(5,56,97)}[kind]
         glow(s,p+(0,-6),tint,12+rank*3+int(math.sin(time*4+pos.x)*2))

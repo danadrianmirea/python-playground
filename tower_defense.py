@@ -23,10 +23,10 @@ DEFAULT_RESOLUTION = (1920, 1080)
 FPS = 60
 
 
-DURATION = 120
+DURATION = 300
 LEVEL_TIME = f"{DURATION // 60}:{DURATION % 60:02}"
 BOSS_TIME = DURATION - 30
-BLESSING_INTERVAL = DURATION // 6  # Five choices before the defense ends.
+BLESSING_INTERVAL = (18, 30)
 BLESSING_DELAY = 0.6
 WEB = sys.platform == "emscripten"
 
@@ -175,23 +175,23 @@ LANDS = (
     Land("The Twin Mills", "Easy", .85, 1.58, 2.95, (
         ((0,3),(4,3),(4,6),(9,6),(9,3),(14,3),(14,7),(19,7)),
         ((0,11),(4,11),(4,8),(9,8),(9,11),(14,11),(14,7),(19,7)))),
-    Land("Ashen Crossing", "Medium", .86, 1.60, 3.40, (
+    Land("Ashen Crossing", "Medium", .86, 1.60, 3.85, (
         ((0,3),(5,3),(5,10),(13,10),(13,6),(19,6)),
         ((8,14),(8,2),(16,2),(16,6),(19,6)))),
-    Land("Briar Pass", "Medium", .98, 1.85, 4.12, (
+    Land("Briar Pass", "Medium", .98, 1.85, 4.75, (
         ((19,2),(15,2),(15,7),(12,7),(12,4),(5,4),(5,7),(0,7)),
         ((19,12),(15,12),(15,7),(12,7),(12,10),(5,10),(5,7),(0,7)),
         ((19,2),(15,2),(15,7),(12,7),(12,10),(5,10),(5,7),(0,7)),
         ((19,12),(15,12),(15,7),(12,7),(12,4),(5,4),(5,7),(0,7)))),
-    Land("Three Rivers", "Medium", 1.10, 2.10, 4.85, (
+    Land("Three Rivers", "Medium", 1.10, 2.10, 5.95, (
         ((0,1),(4,1),(4,4),(11,4),(11,2),(15,2),(15,7),(19,7)),
         ((0,7),(7,7),(7,6),(12,6),(12,7),(19,7)),
         ((0,13),(4,13),(4,10),(11,10),(11,12),(15,12),(15,7),(19,7)))),
-    Land("Glasswater", "Hard", 1.23, 2.42, 5.85, (
+    Land("Glasswater", "Hard", 1.23, 2.42, 6.35, (
         ((19,3),(14,3),(14,10),(7,10),(7,7),(0,7)),
         ((10,0),(10,5),(4,5),(4,11),(2,11),(2,7),(0,7)),
         ((17,14),(17,8),(12,8),(12,12),(6,12),(6,7),(0,7)))),
-    Land("Thornwatch", "Hard", 1.38, 2.78, 6.85, (
+    Land("Thornwatch", "Hard", 1.38, 2.78, 7.12, (
         ((0,2),(4,2),(4,6),(10,6),(10,3),(15,3),(15,7),(19,7)),
         ((0,12),(4,12),(4,8),(10,8),(10,11),(15,11),(15,7),(19,7)),
         ((7,0),(7,4),(11,4),(11,13),(17,13),(17,7),(19,7)),
@@ -239,7 +239,7 @@ ENEMY_TYPES = {
                  color=(221, 80, 148), escape=1),
     "brute": dict(hp=390, speed=55, reward=14, radius=17,
                   color=(206, 80, 65), escape=3),
-    "boss": dict(hp=11600, speed=72, reward=130, radius=22,
+    "boss": dict(hp=21000, speed=72, reward=130, radius=22,
                  color=(195, 120, 255), escape=20),
 }
 
@@ -263,7 +263,7 @@ class Enemy(pygame.sprite.Sprite):
         stats = ENEMY_TYPES[kind]
         self.kind = kind
         progress = elapsed / DURATION
-        scale = 1 if kind == "boss" else health * (1 + 3 * progress ** 1.6)
+        scale = 1 if kind == "boss" else health * (1 + 9 * progress ** 1.8)
         self.max_hp = self.hp = stats["hp"] * scale
         self.base_speed = stats["speed"] * (1 + 0.6 * progress)
         self.reward = stats["reward"] // 2
@@ -539,14 +539,14 @@ class Game:
                 if enemy.hp <= 0 or enemy.escaped:
                     continue
                 if pos.distance_to(enemy.pos) <= projectile.splash + enemy.radius:
-                    enemy.hp -= self.mastery * (projectile.damage)
+                    enemy.hp -= self.mastery * projectile.damage
                     if projectile.slow:
                         enemy.apply_slow(projectile.slow, SLOW_FACTOR)
         else:
             if primary is not None and primary.hp > 0 and not primary.escaped:
                 self.play("hit")
                 armor = primary.kind in ("tank", "brute") and projectile.source == "turret"
-                primary.hp -= self.mastery * (projectile.damage) * (.35 if armor else 1)
+                primary.hp -= self.mastery * projectile.damage * (.35 if armor else 1)
                 if projectile.slow:
                     primary.apply_slow(projectile.slow, SLOW_FACTOR)
             self.effects.append(Effect(pos, 10, projectile.color, 0.2))
@@ -569,6 +569,10 @@ class Game:
         self.action_box = pygame.Rect(976, 628, 288, 54)
         self.reset()
         self.open_menu()
+
+    @property
+    def damage_bonus(self):
+        return 3 * max(0, sum(self.training.values()) - 20)
 
     @property
     def available(self):
@@ -632,6 +636,8 @@ class Game:
                 action = "Train for the next land"
             else:
                 self.label("All ten lands are safe.", 94, 435, 24, ICE)
+        if self.state == "lost":
+            action = "Train and replay"
         if not self.saved:
             action = "Save progress"
         draw.rect(s, GOLD, self.story_action, border_radius=9)
@@ -678,7 +684,7 @@ class Game:
             if outcome == "won" and self.stage + 1 < len(LANDS):
                 self.training_action = "next"
             elif outcome in ("lost", "retired"):
-                self.training_action = "campaign"
+                self.training_action = "replay"
             if self.training_action:
                 self.menu_boxes.append(pygame.Rect(270, 594, 402, 50))
 
@@ -720,12 +726,8 @@ class Game:
                 self.play("back")
                 self.open_menu()
             elif self.choice == len(TRAINING) + 1:
-                if self.training_action == "next":
-                    self.reset(self.stage + 1)
-                    self.play("start")
-                else:
-                    self.play("click")
-                    self.open_menu("campaign")
+                self.reset(self.stage + 1 if self.training_action == "next" else self.stage)
+                self.play("start")
             else:
                 self.purchase(list(TRAINING)[self.choice])
         return True
@@ -785,7 +787,9 @@ class Game:
         else:
             self.label("Keeper training", 62, 53, 56, TEXT)
             self.label(f"{self.available:,} XP", 588, 77, 32, ICE, True)
-            self.label("Permanent fireball upgrades   /   Select a row to purchase", 64, 115, 23, GOLD)
+            ranks = sum(self.training.values())
+            bonus = f"+{self.damage_bonus}% to all damage" if ranks > 20 else "+3% to all damage per rank after 20"
+            self.label(f"{ranks}/{len(TRAINING)*MAX_TRAINING} upgrades   /   {bonus}", 64, 115, 23, GOLD)
         for i, box in enumerate(self.menu_boxes):
             active = self.choice == i
             draw.rect(s, (51, 44, 37) if active else (13, 30, 39), box, border_radius=9)
@@ -798,7 +802,7 @@ class Game:
                 elif self.training_action == "next":
                     name = f"Next land  /  {LANDS[self.stage + 1].name}"
                 else:
-                    name = "Choose a land"
+                    name = f"Replay  /  {self.land.name}"
                 self.label(name, box.x+22, box.centery-11, 31, GOLD if active else TEXT)
                 if active:
                     self.label(">", box.right-30, box.centery, 32, GOLD, True)
@@ -849,8 +853,7 @@ class Game:
         for stat in ("range", "slow", "splash"):
             spirit[stat] = self.training[stat] * TRAINING[stat][1]
         spirit["cooldown"] += self.training["cooldown"] * TRAINING["cooldown"][1] * WISP["cooldown"]
-        # Each training rank beyond 20 adds 3% to all damage.
-        self.mastery = 1 + .03 * max(0, sum(self.training.values()) - 20)
+        self.mastery = 1 + self.damage_bonus / 100
         self.fire_timer = 0
         self.powers = {}
         self.next_cast = {}
@@ -865,7 +868,7 @@ class Game:
         self.gold = 225
         self.earned = self.level = 0
         self.kills = self.spark_remainder = 0
-        self.next_blessing = BLESSING_INTERVAL
+        self.schedule_blessing()
         self.wisp = Vector2(480, 360)
         if self.wisp.distance_to(self.gate) < TILE:
             self.wisp.y -= TILE * 1.5
@@ -922,6 +925,17 @@ class Game:
             enemy.base_speed *= opening.speed
             # Four short and four long intervals preserve the average rate.
             spacing = .35 if slot < 4 else 1.65
+        # Ease into the last minute instead of stacking sudden health and spawn boosts.
+        rush = max(0, (self.elapsed - (DURATION - 60)) / 60)
+        if opening:
+            spacing *= 1 - .15 * rush
+        if self.stage == len(LANDS) - 1:
+            # Thin the backlog on the roads before the Devourer arrives.
+            enemy.base_speed *= 1 + .12 * rush
+            if self.elapsed >= BOSS_TIME - 20:
+                spacing *= 1.5
+        else:
+            enemy.base_speed *= 1 + .35 * rush
         self.enemies.add(enemy)
         self.spawn += spacing / self.spawn_rate
 
@@ -956,6 +970,11 @@ class Game:
     @property
     def fire_damage(self):
         return (WISP["damage"] + self.training["damage"] * TRAINING["damage"][1]) * self.buffs["wisp"]["damage"]
+
+    def schedule_blessing(self):
+        self.blessing_start = self.elapsed
+        delay = random.uniform(*BLESSING_INTERVAL)
+        self.next_blessing = min(DURATION, self.elapsed + delay)
 
     def roll_blessings(self):
         # The first blessing always offers three different weapons. Later rolls
@@ -1001,7 +1020,7 @@ class Game:
                 self.effects.append(Effect(pos, radius, POWERS["meteor"][1], .45, "meteor"))
                 for e in self.enemies:
                     if not e.escaped and e.pos.distance_to(pos) <= radius+e.radius:
-                        e.hp -= self.mastery * (damage)
+                        e.hp -= self.mastery * damage
         self.meteors = [(p, d-dt, hit, r) for p,d,hit,r in self.meteors if d > dt]
         for kind, rank in self.powers.items():
             color = POWERS[kind][1]
@@ -1041,7 +1060,7 @@ class Game:
                     continue
                 for e in targets:
                     damage = 135 if rank == 1 else 210
-                    e.hp -= self.mastery * (damage) * (3 if rank == 4 and e.slow_timer > 0 else 1)
+                    e.hp -= self.mastery * damage * (3 if rank == 4 and e.slow_timer > 0 else 1)
                     e.apply_slow(1.6, SLOW_FACTOR)
                 self.effects.append(Effect(self.wisp, radius, color, .45, "nova"))
                 cooldown = 1.15 if rank >= 3 else 2.3
@@ -1088,7 +1107,7 @@ class Game:
         self.spawn -= dt
         if self.elapsed < DURATION and self.spawn <= 0:
             self.summon()
-        if self.stage == len(LANDS)-1 and self.elapsed >= BOSS_TIME and self.boss is None:
+        if self.stage == len(LANDS)-1 and BOSS_TIME <= self.elapsed < DURATION and self.boss is None:
             self.boss = Enemy("boss", self.elapsed, max(self.routes, key=route_length))
             self.play("boss")
             self.enemies.add(self.boss)
@@ -1104,18 +1123,18 @@ class Game:
                 self.lives = max(0, self.lives - enemy.escape_cost)
             elif enemy.hp <= 0:
                 self.play("death")
-                # Preserve the three-minute economy with a third fewer spawns.
+                # Carry fractional sparks and XP across kills.
                 sparks, self.spark_remainder = divmod(3 * enemy.reward + self.spark_remainder, 2)
                 self.gold += sparks
                 self.kills += 1
-                self.earned = self.kills * 3 // 2
+                self.earned = self.kills * 5 // 2
                 self.effects.append(Effect(enemy.pos, 22, enemy.color))
             else:
                 continue
             enemy.kill()
         if not self.lives:
             self.state = "lost"
-        elif self.elapsed >= DURATION and (self.boss is None or self.boss.hp <= 0):
+        elif self.elapsed >= DURATION and not self.enemies:
             self.state = "won"
             self.new_clear = self.stage == self.cleared
             self.cleared = max(self.cleared, self.stage + 1)
@@ -1139,7 +1158,7 @@ class Game:
                 key = (kind, stat)
                 self.blessing_counts[key] = self.blessing_counts.get(key, 0) + 1
             self.level += 1
-            self.next_blessing = self.elapsed + BLESSING_INTERVAL
+            self.schedule_blessing()
             self.state = "playing"
         else:
             self.play("select")
@@ -1277,7 +1296,7 @@ class Game:
             draw.rect(s,color,marker,2,8)
             if tile not in self.path and tile not in self.towers:
                 self.art.tower(s, self.build, tile_center(tile), 1, self.elapsed)
-        for tower in self.towers.values():
+        for tower in sorted(self.towers.values(), key=lambda t: t.pos.y):
             self.art.tower(s, tower.kind, tower.pos, tower.level, self.elapsed)
         for effect in self.effects:
             self.art.impact(s, effect)
@@ -1392,8 +1411,11 @@ class Game:
 
         self.label(f"{self.stage+1}   /   {self.land.name} ({self.land.difficulty})", center, 20, 22, GOLD, True)
         left = max(0, math.ceil(DURATION - self.elapsed))
-        self.label(f"{left//60:02}:{left%60:02}", center, 66, 68,
-                   RED if left <= 30 else TEXT, True)
+        if left:
+            self.label(f"{left//60:02}:{left%60:02}", center, 66, 68,
+                       RED if left <= 30 else TEXT, True)
+        else:
+            self.label(f"Enemies left   {len(self.enemies)}", center, 66, 34, GOLD, True)
         x, y = center-96, 130
         for dx in (-5, 5):
             draw.circle(s, RED, (x+dx, y-4), 6)
@@ -1408,7 +1430,8 @@ class Game:
             draw.rect(s, border, bar, border_radius=3)
             progress = bar.copy()
             remaining = max(0, self.next_blessing - self.elapsed)
-            progress.width = round(bar.width * (1 - remaining / BLESSING_INTERVAL))
+            interval = self.next_blessing - self.blessing_start
+            progress.width = round(bar.width * (1 - remaining / interval))
             draw.rect(s, ICE, progress, border_radius=3)
             if bar.inflate(0, 18).collidepoint(mouse):
                 self.label(f"Next blessing in {math.ceil(remaining)}s", center, 210, 19, ICE, True)
@@ -1424,7 +1447,7 @@ class Game:
                       rect, border_radius=10)
             draw.rect(s, stats["color"] if active else border, rect, 2 if active else 1, 10)
             self.label(str(i+1), rect.x+17, rect.centery, 19, MUTED, True)
-            self.art.tower(s, kind, Vector2(rect.x+49, rect.centery), 1, self.elapsed)
+            stamp(s, self.art.tower_buttons[kind], (rect.x+49, rect.centery))
             self.label(stats["name"], rect.x+78, rect.centery-9, 25)
             self.label(str(stats["cost"]), rect.right-33, rect.centery, 25,
                        GOLD if self.gold >= stats["cost"] else MUTED, True)
