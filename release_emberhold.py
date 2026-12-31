@@ -8,7 +8,7 @@ Install pygame-ce==2.5.8 pyinstaller==6.16.0 pygbag==0.9.3 with pip.
 For Windows builds on Linux, install Wine and Windows Python 3.12 with
 pygame-ce and PyInstaller in .venv/game-release/windows/ or set WINE_PYTHON
 to the interpreter path. Native Windows builds omit Linux.
-Web uses pygbag's hosted Emscripten runtime and requires internet access.
+Web builds need internet access. The resulting ZIP includes the runtime.
 """
 import argparse
 from pathlib import Path
@@ -16,8 +16,9 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
+from zipfile import ZipFile, ZIP_DEFLATED
 
+import emberhold_runtime
 from game_release_tools import TOOLS, build_env, desktop_runner, web_startup
 
 ROOT = Path(__file__).resolve().parent
@@ -25,7 +26,7 @@ DIST = ROOT / "dist" / "emberhold"
 CHANNELS = {
     "windows": ("Windows", {"Emberhold.exe"}),
     "linux": ("Linux", {"Emberhold"}),
-    "html5": ("Web", {"index.html", "favicon.png", "emberhold.data"}),
+    "html5": ("Web", {"index.html", "favicon.png", "emberhold.data", *emberhold_runtime.FILES}),
 }
 
 
@@ -145,6 +146,7 @@ body, html { margin:0; overflow:hidden; background:#0a061c !important; }
         if old not in html:
             raise ValueError(f"Unexpected pygbag template, missing {old}")
         html = html.replace(old, new, 1)
+    html = emberhold_runtime.bundle(output, html)
     page.write_text(html, encoding="utf-8")
     return [output / name for name in sorted(CHANNELS["html5"][1])]
 
@@ -164,19 +166,20 @@ def main(targets=None):
                 stage_game(stage)
             files = web(stage) if target == "Web" else desktop(stage, target)
             archive = stage / f"Emberhold-{target}.zip"
-            # The web payload is already gzip and PNG. Avoid a
-            # second decompression pass when extracting the release.
-            compression = ZIP_STORED if target == "Web" else ZIP_DEFLATED
-            with ZipFile(archive, "w", compression) as package:
+            base = stage / "emberhold/build/web" if target == "Web" else stage / "dist"
+
+            with ZipFile(archive, "w", ZIP_DEFLATED) as package:
                 for file in files:
-                    package.write(file, file.name)
+                    package.write(file, file.relative_to(base))
             with ZipFile(archive) as package:
                 if package.testzip():
                     raise ValueError(f"Corrupt archive: {archive.name}")
             release = DIST / target
             release.mkdir(exist_ok=True)
             for file in files:
-                file.replace(release / file.name)
+                destination = release / file.relative_to(base)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                file.replace(destination)
             archive.replace(DIST / archive.name)
             print("Created", DIST / archive.name, flush=True)
 

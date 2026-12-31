@@ -1,4 +1,4 @@
-"""Preview Emberhold locally. The hosted pygbag runtime requires internet access."""
+"""Preview Emberhold locally. Only the build step needs internet access."""
 import argparse
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
