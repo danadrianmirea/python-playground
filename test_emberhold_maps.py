@@ -39,6 +39,81 @@ class CampaignTests(unittest.TestCase):
         self.player.spawn = 999
         self.player.next_blessing = 999
 
+    def test_horizontal_navigation_in_exit_prompts(self):
+        self.start(0, 0)
+        player = self.player
+        for state in ("confirm_quit", "confirm_retire"):
+            player.open_menu(state)
+            for key, choice in ((game.pygame.K_LEFT, 0), (game.pygame.K_d, 1),
+                                (game.pygame.K_RIGHT, 1), (game.pygame.K_a, 0),
+                                (game.pygame.K_RIGHT, 1), (game.pygame.K_LEFT, 0)):
+                with self.subTest(state=state, key=key):
+                    event = game.pygame.event.Event(game.pygame.KEYDOWN, key=key)
+                    self.assertTrue(player.handle_event(event))
+                    self.assertEqual((player.state, player.choice), (state, choice))
+        self.write.assert_not_called()
+
+    def test_quit_requires_confirmation(self):
+        self.start(0, 0)
+        player = self.player
+        player.open_menu()
+        quit_pos = player.menu_boxes[player.title_actions.index("Quit")].center
+        click = game.pygame.event.Event(game.pygame.MOUSEBUTTONDOWN, button=1, pos=quit_pos)
+        self.assertTrue(player.handle_event(click))
+        self.assertEqual((player.state, player.choice), ("confirm_quit", 0))
+        self.assertTrue(player.handle_event(click))
+        enter = game.pygame.event.Event(game.pygame.KEYDOWN, key=game.pygame.K_RETURN)
+        self.assertTrue(player.handle_event(enter))
+        self.assertEqual(player.state, "title")
+        player.handle_event(click)
+        click.pos = player.menu_boxes[1].center
+        self.assertFalse(player.handle_event(click))
+
+    def test_end_run_requires_confirmation(self):
+        self.start(0, 0)
+        player = self.player
+        player.state = "paused"
+        player.earned = 25
+
+        def press(key):
+            player.handle_event(game.pygame.event.Event(game.pygame.KEYDOWN, key=key))
+
+        press(game.pygame.K_q)
+        press(game.pygame.K_q)
+        self.assertEqual((player.state, player.choice), ("confirm_retire", 0))
+        player.update(.1)
+        self.assertEqual(player.elapsed, 0)
+        press(game.pygame.K_ESCAPE)
+        self.assertEqual(player.state, "paused")
+        press(game.pygame.K_q)
+        press(game.pygame.K_RETURN)
+        self.assertEqual(player.state, "paused")
+        self.write.assert_not_called()
+        press(game.pygame.K_q)
+        press(game.pygame.K_d)
+        self.assertEqual(player.state, "confirm_retire")
+        press(game.pygame.K_RETURN)
+        self.assertEqual(player.state, "retired")
+        self.write.assert_called_once_with(125, player.training, 0)
+
+    def test_keeper_impacts_are_silent_with_and_without_splash(self):
+        self.start(0, 0)
+        player = self.player
+        player.summon()
+        enemy = player.enemies.sprites()[0]
+        for source, splash, cue in (("wisp", 0, None), ("wisp", 20, None),
+                                    ("turret", 0, "hit"), ("cannon", 20, "blast")):
+            with self.subTest(source=source, splash=splash):
+                player.play.reset_mock()
+                before = enemy.hp
+                shot = game.Projectile(player.wisp, enemy, 485, 1, game.GOLD, splash, source=source)
+                player.apply_hit(enemy.pos, enemy, shot)
+                self.assertLess(enemy.hp, before)
+                if cue:
+                    player.play.assert_called_once_with(cue)
+                else:
+                    player.play.assert_not_called()
+
     def test_tower_clicks(self):
         self.start(0, 0)
         player = self.player
@@ -129,7 +204,7 @@ class CampaignTests(unittest.TestCase):
         player = self.player
         player.open_menu()
         event = Mock(type=game.pygame.KEYDOWN, repeat=False)
-        for key, choice in [(game.pygame.K_d, 1), (game.pygame.K_w, 0)]:
+        for key, choice in [(game.pygame.K_s, 1), (game.pygame.K_w, 0)]:
             player.menu_input(event, key, False)
             self.assertEqual(player.choice, choice)
 
@@ -140,7 +215,59 @@ class CampaignTests(unittest.TestCase):
             player.menu_input(event, game.pygame.K_s, False)
         player.choice = len(game.TRAINING)
         player.menu_input(event, game.pygame.K_d, False)
-        self.assertEqual(player.state, "training")
+        self.assertEqual(player.state, "title")
+
+    def test_back_keys_leave_submenus_without_changing_progress(self):
+        self.start(0, 0)
+        player = self.player
+        stat = next(iter(game.TRAINING))
+        player.training[stat] = 1
+        for key in (game.pygame.K_a, game.pygame.K_LEFT, game.pygame.K_ESCAPE):
+            event = game.pygame.event.Event(game.pygame.KEYDOWN, key=key)
+            for page in ("campaign", "confirm_reset", "won", "lost", "retired"):
+                with self.subTest(key=key, page=page):
+                    if page in ("won", "lost", "retired"):
+                        player.state = page
+                        player.story_start = player.animation - 1
+                    else:
+                        player.open_menu(page)
+                        player.choice = int(page == "confirm_reset")
+                    player.handle_event(event)
+                    self.assertEqual(player.state, "title")
+                    self.assertEqual(player.training[stat], 1)
+        self.write.assert_not_called()
+
+    def test_training_keeps_refund_keys_and_escape(self):
+        self.start(0, 0)
+        player = self.player
+        player.open_menu("training")
+        player.choice = len(game.TRAINING)
+        for key in (game.pygame.K_a, game.pygame.K_LEFT):
+            player.handle_event(game.pygame.event.Event(game.pygame.KEYDOWN, key=key))
+            self.assertEqual(player.state, "training")
+        player.handle_event(game.pygame.event.Event(game.pygame.KEYDOWN, key=game.pygame.K_ESCAPE))
+        self.assertEqual(player.state, "title")
+
+    def test_confirm_keys_across_menus(self):
+        for key in (game.pygame.K_d, game.pygame.K_RIGHT, game.pygame.K_RETURN):
+            with self.subTest(key=key):
+                self.start(0, 0)
+                player = self.player
+                player.open_menu()
+                event = game.pygame.event.Event(game.pygame.KEYDOWN, key=key)
+                player.handle_event(event)
+                self.assertEqual(player.state, "campaign")
+                player.handle_event(event)
+                self.assertEqual(player.state, "playing")
+                player.state = "retired"
+                player.handle_event(event)
+                self.assertEqual(player.state, "training")
+                player.choice = len(game.TRAINING) + 1
+                player.handle_event(event)
+                self.assertEqual(player.state, "playing")
+                player.open_menu("confirm_reset")
+                player.handle_event(event)
+                self.assertEqual(player.state, "title")
 
     def test_finale_thins_regular_spawns_before_boss(self):
         for index in (8, 9):

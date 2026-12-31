@@ -36,6 +36,9 @@ def stage_game(stage, *, web_build=False):
     (stage / "assets").mkdir()
     sounds = Path("assets/emberhold_sfx")
     shutil.copytree(ROOT / sounds, stage / sounds)
+    theme = Path("assets/emberhold_music/menu.ogg")
+    (stage / theme.parent).mkdir()
+    shutil.copyfile(ROOT / theme, stage / theme)
     if web_build:
         env = build_env(web=True)
         env["SDL_VIDEODRIVER"] = "dummy"

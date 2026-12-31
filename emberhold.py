@@ -1,5 +1,6 @@
 """Emberhold. Click to guide the Keeper, launch fireballs and build defenses."""
 from dataclasses import dataclass
+from itertools import cycle
 from pathlib import Path
 import asyncio
 import json
@@ -21,6 +22,8 @@ PANEL_W = 320
 WIDTH, HEIGHT = GRID_W + PANEL_W, GRID_H
 DEFAULT_RESOLUTION = (1920, 1080)
 FPS = 60
+BACK_KEYS = (pygame.K_ESCAPE, pygame.K_a, pygame.K_LEFT)
+CONFIRM_KEYS = (pygame.K_RETURN, pygame.K_d, pygame.K_RIGHT)
 
 
 DURATION = 300
@@ -250,13 +253,13 @@ ENEMY_TYPES = {
 TOWER_TYPES = {
     "turret": dict(name="Sunspire", cost=50, damage=8, range=118, cooldown=0.35,
                    proj_speed=540, splash=0, slow=0,
-                   color=GOLD, desc="2x vs tanks and brutes"),
+                   color=GOLD, desc=("Double damage to Tanks and Brutes.",)),
     "cannon": dict(name="Emberforge", cost=100, damage=46, range=138, cooldown=1.15,
                    proj_speed=340, splash=60, slow=0,
-                   color=(255, 150, 80), desc="Splash · -35% vs armor"),
+                   color=(255, 150, 80), desc=("Blasts groups of enemies.", "Tanks and Brutes take 35% less damage.")),
     "frost": dict(name="Winterheart", cost=75, damage=5, range=112, cooldown=0.55,
                   proj_speed=430, splash=0, slow=1.6,
-                  color=ICE, desc="Slow · Emberforge +35%"),
+                  color=ICE, desc=("Slows and marks enemies.", "Emberforge ignores armor and deals", "35% more damage to marked enemies.")),
 }
 
 
@@ -505,9 +508,9 @@ SOUND_MIX = {
     "error": (.39, 220), "move": (.23, 240), "select": (.36, 80),
     "build": (.56, 100), "upgrade": (.48, 150), "train": (.47, 150),
     "start": (.48, 0), "pause": (.38, 0), "resume": (.34, 0),
-    "fire": (.35, 155), "turret": (.21, 145), "cannon": (.32, 240),
+    "fire": (.115, 310), "turret": (.21, 145), "cannon": (.32, 240),
     "frost": (.19, 240), "hit": (.18, 140), "blast": (.29, 240),
-    "death": (.18, 520), "hurt": (.60, 350), "boss": (.66, 0),
+    "death": (.11, 680), "hurt": (.60, 350), "boss": (.66, 0),
     "orbit": (.22, 400), "arc": (.32, 400), "nova": (.35, 500),
     "meteor": (.38, 650), "hunt": (.27, 540),
     "blessing": (.55, 0), "chosen": (.42, 0), "won": (.58, 0), "lost": (.60, 0),
@@ -521,28 +524,62 @@ def sound_effects():
     pygame.mixer.set_num_channels(len(SOUND_MIX))
     sounds = {}
     for index, (name, (gain, _)) in enumerate(SOUND_MIX.items()):
-        clip = pygame.mixer.Sound(str(root / f"{name}.ogg"))
-        clip.set_volume(gain)
-        sounds[name] = pygame.mixer.Channel(index), clip
+        # Rotate frequent cues without consuming the gameplay RNG.
+        suffixes = ("", "2", "3") if name in ("fire", "death") else ("",)
+        clips = [pygame.mixer.Sound(str(root / f"{name}{suffix}.ogg")) for suffix in suffixes]
+        for clip in clips:
+            clip.set_volume(gain)
+        sounds[name] = pygame.mixer.Channel(index), cycle(clips)
     return sounds
+
+
+class Soundtrack:
+    """Keep the soundtrack at a consistent volume across menus and gameplay."""
+
+    def __init__(self):
+        self.started = False
+        self.volume = 0.0
+        self.enabled = bool(pygame.mixer.get_init())
+
+    def update(self, state, muted, dt):
+        if not self.enabled:
+            return
+        muted = muted or state in ("falling", "lost")
+        self.volume = 0.0 if muted else min(.40, self.volume + dt * .512)
+
+        music = pygame.mixer.music
+        if not muted and not self.started:
+            path = Path(__file__).with_name("assets") / "emberhold_music" / "menu.ogg"
+            try:
+                music.load(str(path))
+                music.set_volume(0)
+                music.play(loops=-1)
+            except (OSError, pygame.error) as error:
+                print(f"Music unavailable: {error}", file=sys.stderr)
+                self.enabled = False
+                return
+            self.started = True
+        music.set_volume(self.volume)
 
 
 class Game:
     def play(self, name):
-        if self.muted or not self.sounds:
+        if not self.sounds:
             return
         now = pygame.time.get_ticks()
         if now < self.sound_ready.get(name, 0):
             return
-        channel, clip = self.sounds[name]
+        channel, clips = self.sounds[name]
         if name in ("won", "lost", "blessing", "pause", "start"):
             pygame.mixer.fadeout(90)
-        channel.play(clip)
+        channel.play(next(clips))
         self.sound_ready[name] = now + SOUND_MIX[name][1]
 
     def apply_hit(self, pos, primary, projectile):
+        # The Keeper's rapid fire already has a flame cue at launch.
         if projectile.splash:
-            self.play("blast")
+            if projectile.source != "wisp":
+                self.play("blast")
             self.effects.append(
                 Effect(pos, projectile.splash + 8, projectile.color, 0.35))
             for enemy in self.enemies.sprites():
@@ -561,7 +598,8 @@ class Game:
                         enemy.apply_slow(projectile.slow, SLOW_FACTOR)
         else:
             if primary is not None and primary.hp > 0 and not primary.escaped:
-                self.play("hit")
+                if projectile.source != "wisp":
+                    self.play("hit")
                 pierce = primary.kind in ARMORED and projectile.source == "turret"
                 primary.hp -= self.mastery * projectile.damage * (2 if pierce else 1)
                 if projectile.slow:
@@ -577,7 +615,7 @@ class Game:
         self.fonts = {}
         self.sounds = sound_effects()
         self.sound_ready = {}
-        self.muted = False
+        self.music_muted = False
         self.cards = [pygame.Rect(142+i*340, 210, 316, 310) for i in range(3)]
         self.buttons = [pygame.Rect(976, 260 + i * 75, 288, 68) for i in range(3)]
         art = load_art("title").convert()
@@ -614,8 +652,9 @@ class Game:
         return f"{cost - self.available} more XP for your next upgrade"
 
     def story_input(self, key, click, event):
-        back = key == pygame.K_ESCAPE or (click and self.story_back.collidepoint(event.pos))
-        advance = key == pygame.K_RETURN or (click and self.story_action.collidepoint(event.pos))
+        back = key in BACK_KEYS or (click and self.story_back.collidepoint(event.pos))
+        advance = ((key in CONFIRM_KEYS and not getattr(event, "repeat", False))
+                   or (click and self.story_action.collidepoint(event.pos)))
         if not (back or advance):
             return
         if not self.saved:
@@ -665,8 +704,8 @@ class Game:
             action = "Save progress"
         draw.rect(s, GOLD, self.story_action, border_radius=9)
         self.label(action, 116, 491, 28, INK)
-        self.label("ENTER", 503, 494, 21, INK)
-        self.label("Esc    Main menu", 94, 562, 22, MUTED)
+        self.label("Enter / D / Right", 450, 494, 20, INK)
+        self.label("Esc / A / Left    Main menu", 94, 562, 22, MUTED)
 
     def purchase(self, stat):
         level = self.training[stat]
@@ -708,6 +747,8 @@ class Game:
             self.menu_boxes = [pygame.Rect(85, 276+i*76, 378, 60)
                                for i in range(len(self.title_actions))]
             self.menu_boxes.append(pygame.Rect(85, 599, 218, 44))
+        elif page in ("confirm_quit", "confirm_retire"):
+            self.menu_boxes = [pygame.Rect(264, 350, 206, 50), pygame.Rect(490, 350, 206, 50)]
         elif page == "confirm_reset":
             self.menu_boxes = [pygame.Rect(90, 402, 210, 54), pygame.Rect(320, 402, 270, 54)]
         elif page == "campaign":
@@ -733,24 +774,35 @@ class Game:
     def refund_box(box):
         return pygame.Rect(box.x + 258, box.y + 35, 175, 30)
 
+    def cancel_menu(self):
+        self.play("back")
+        if self.state == "confirm_retire":
+            self.state = "paused"
+        else:
+            self.open_menu()
+
     def menu_input(self, event, key, click):
-        if (self.state == "training" and self.choice < len(TRAINING)
-                and key in (pygame.K_LEFT, pygame.K_a)):
-            if not getattr(event, "repeat", False):
+        if self.state in ("confirm_quit", "confirm_retire") and key in (
+                pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d):
+            choice = 0 if key in (pygame.K_LEFT, pygame.K_a) else 1
+            if self.choice != choice:
+                self.choice = choice
+                self.play("hover")
+            return True
+        if self.state == "training" and key in (pygame.K_a, pygame.K_LEFT):
+            if self.choice < len(TRAINING) and not getattr(event, "repeat", False):
                 self.refund(list(TRAINING)[self.choice])
+            return True
+        if key in BACK_KEYS:
+            if self.state != "title":
+                self.cancel_menu()
             return True
         if key == pygame.K_w:
             key = pygame.K_UP
-        elif key == pygame.K_s or (key == pygame.K_d and self.state != "training"):
+        elif key == pygame.K_s:
             key = pygame.K_DOWN
-        elif (self.state == "training" and self.choice < len(TRAINING)
-              and key in (pygame.K_RIGHT, pygame.K_d)):
-            key = pygame.K_RETURN
 
-        if key == pygame.K_ESCAPE:
-            self.play("back")
-            self.open_menu()
-        elif key in (pygame.K_UP, pygame.K_DOWN):
+        if key in (pygame.K_UP, pygame.K_DOWN):
             self.play("hover")
             self.choice = (self.choice + (1 if key == pygame.K_DOWN else -1)) % len(self.menu_boxes)
         elif click or event.type == pygame.MOUSEMOTION:
@@ -762,7 +814,7 @@ class Game:
                     break
             else:
                 return True
-        if click or (key == pygame.K_RETURN and not getattr(event, "repeat", False)):
+        if click or (key in CONFIRM_KEYS and not getattr(event, "repeat", False)):
             if self.state == "title":
                 self.play("click")
                 if self.choice == 0:
@@ -772,7 +824,16 @@ class Game:
                 elif self.choice == len(self.title_actions):
                     self.open_menu("confirm_reset")
                 elif not WEB:
+                    self.open_menu("confirm_quit")
+            elif self.state in ("confirm_quit", "confirm_retire"):
+                if self.choice == 0:
+                    self.cancel_menu()
+                elif self.state == "confirm_quit":
                     return False
+                else:
+                    self.save()
+                    self.play("back")
+                    self.state = "retired"
             elif self.state == "confirm_reset":
                 if self.choice == 0:
                     self.play("back")
@@ -847,9 +908,25 @@ class Game:
         hint = "Defeat the Devourer" if preview == len(LANDS)-1 else "Protect the Ember"
         self.label(f"{hint}   /   {LEVEL_TIME}", 970, 530, 24, TEXT, True)
 
+    def draw_exit_prompt(self):
+        quit_game = self.state == "confirm_quit"
+        draw.rect(self.screen, (13, 30, 39), (236, 237, 488, 232), border_radius=14)
+        self.label("Quit Emberhold?" if quit_game else "End this run?", 480, 281, 40, GOLD, True)
+        detail = "Your saved progress will be kept." if quit_game else "You keep your XP, but this run cannot be resumed."
+        self.label(detail, 480, 319, 22, TEXT, True)
+        for i, box in enumerate(self.menu_boxes):
+            active = self.choice == i
+            draw.rect(self.screen, RED if i else GOLD, box, 0 if active else 1, 9)
+            action = "Quit" if quit_game else "End run"
+            self.label(action if i else "Cancel", *box.center, 27, INK if active else TEXT, True)
+        self.label("A/D or Left/Right select     Enter confirm     Esc cancel", 480, 434, 20, MUTED, True)
+
     def draw_menu(self):
         s = self.screen
         s.blit(self.cover, (0, 0))
+        if self.state == "confirm_quit":
+            self.draw_exit_prompt()
+            return
         if self.state == "confirm_reset":
             draw.rect(s, (13, 30, 39), (62, 210, 556, 284), border_radius=14)
             self.label("Reset all progress?", 90, 242, 44, TEXT)
@@ -861,10 +938,11 @@ class Game:
                 draw.rect(s, color, box, 0 if active else 1, 9)
                 self.label(("Cancel", "Erase all progress")[i], *box.center, 27,
                            INK if active else TEXT, True)
-            self.label(self.menu_error, 90, 465, 21, RED)
+            self.label(self.menu_error or "Esc / A / Left   Back", 90, 465, 21, RED if self.menu_error else MUTED)
             return
         if self.state == "campaign":
             self.draw_campaign()
+            self.label("W/S or Up/Down select     Enter, D or Right confirm     A/Left back", 64, 690, 21, TEXT)
             return
         title = self.state == "title"
         if title:
@@ -924,9 +1002,10 @@ class Game:
             price = "MAX" if n == MAX_TRAINING else f"{cost} XP"
             self.label(price, box.right-80, box.centery, 26, GOLD if self.available >= cost else MUTED, True)
         error = "Cannot read profile" if self.training_error else self.menu_error
-        hint = "Up / Down or W / D to select     Enter to confirm     M for sound"
+        hint = "Up/Down or W/S select     Enter, D or Right confirm"
         if self.state == "training":
-            hint = "W/S select     Left or A refund     Right or D upgrade     Enter confirm     M sound"
+            hint = "W/S select     A/Left refund     Enter, D or Right confirm     Esc back"
+        hint += "     M unmute music" if self.music_muted else "     M mute music"
         self.label(error or hint, 66, 672, 21, RED if error else TEXT)
 
     def reset(self, index=0, *, menu_only=False):
@@ -1346,24 +1425,20 @@ class Game:
             return WEB
         key = event.key if event.type == pygame.KEYDOWN else None
         if key == pygame.K_m:
-            self.muted = not self.muted
-            if self.muted and self.sounds:
-                pygame.mixer.stop()
-            else:
-                self.play("click")
+            if not getattr(event, "repeat", False):
+                self.music_muted = not self.music_muted
             return True
         click = event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
         if self.state == "falling" or (self.state == "lost" and self.animation - self.story_start < .4):
             return True
-        if self.state in ("title", "training", "campaign", "confirm_reset"):
+        if self.state in ("title", "training", "campaign", "confirm_reset", "confirm_quit", "confirm_retire"):
             return self.menu_input(event, key, click)
         if self.state in ("lost", "won", "retired"):
             self.story_input(key, click, event)
             return True
         if key == pygame.K_q and self.state == "paused":
-            self.save()
-            self.play("back")
-            self.state = "retired"
+            self.play("click")
+            self.open_menu("confirm_retire")
             return True
         right_click = event.type == pygame.MOUSEBUTTONDOWN and event.button == 3
         if self.state == "playing" and self.build and (key == pygame.K_ESCAPE or right_click):
@@ -1416,7 +1491,7 @@ class Game:
                 light = min(255, int(255 * (self.animation - self.story_start) / .4))
                 self.screen.fill((light,) * 3, special_flags=pygame.BLEND_RGB_MULT)
             return
-        if self.state in ("title", "training", "campaign", "confirm_reset"):
+        if self.state in ("title", "training", "campaign", "confirm_reset", "confirm_quit"):
             self.draw_menu()
             return
         s = self.screen
@@ -1482,6 +1557,8 @@ class Game:
             draw.rect(s,RED,(280,40,400*self.boss.hp/self.boss.max_hp,6))
         s.set_clip(None)
         self.panel()
+        if self.state == "confirm_retire":
+            self.draw_exit_prompt()
 
     def blessings(self):
         s = self.screen
@@ -1635,19 +1712,28 @@ class Game:
                 x, y = tower.pos + (16, -16)
                 self.label("U", x+1, y+1, 19, INK, True)
                 self.label("U", x, y, 19, GOLD, True)
+        elif hovered or (self.build and not self.notice and not self.pending):
+            stats = TOWER_TYPES[hovered or self.build]
+            lines = stats["desc"]
+            top = 528 - 11 * (len(lines) - 1)
+            for i, line in enumerate(lines):
+                y = top + i * 22
+                self.label(line, center, y, 20, stats["color"] if i == 0 else TEXT, True)
         elif self.notice:
             self.label(self.notice, center, 525, 23, GOLD, True)
         elif self.pending:
             action = "Upgrading" if self.pending[0] == "upgrade" else "Building"
             self.label(action + "...", center, 525, 22, MUTED, True)
-        elif hovered or self.build:
-            stats = TOWER_TYPES[hovered or self.build]
-            self.label(stats["desc"], center, 525, 23, stats["color"], True)
 
         if self.state == "blessing":
             self.blessings()
             return
         if self.state in ("playing", "paused"):
+            music_action = "Unmute music" if self.music_muted else "Mute music"
+            keycap = pygame.Rect(1188, 579, 26, 24)
+            draw.rect(s, border, keycap, 1, 5)
+            self.label("M", *keycap.center, 22, TEXT, True)
+            self.label(music_action, 1004, 582, 24, GOLD if self.music_muted else TEXT)
             action = "Pause" if self.state == "playing" else "Resume"
             primary = self.state != "playing"
             draw.rect(s, GOLD if primary else border, self.action_box,
@@ -1662,8 +1748,7 @@ class Game:
             goal = "Defeat the Devourer" if self.stage == len(LANDS)-1 else "Protect the Ember"
             self.label(f"{goal}   /   {LEVEL_TIME}", 480, 322, 23, TEXT, True)
             self.label("Right-click to move   /   Left-click a tower to upgrade", 480, 364, 22, TEXT, True)
-            sound = "on" if self.muted else "off"
-            self.label(f"M   Turn sound {sound}", 480, 398, 21, MUTED, True)
+            self.label(f"M   {music_action}", 480, 398, 21, MUTED, True)
             if not WEB:
                 self.label("F11   Toggle borderless fullscreen", 480, 424, 21, MUTED, True)
             self.label("Q   End run and keep XP", 480, 450, 21, MUTED, True)
@@ -1780,6 +1865,7 @@ async def main():
     pygame.display.set_caption("Emberhold")
     display = GameWindow()
     game = Game(display.canvas)
+    soundtrack = Soundtrack()
     clock = pygame.time.Clock()
 
     if WEB:
@@ -1800,6 +1886,7 @@ async def main():
         if not display.minimized:
             game.update(dt)
             display.present(game)
+        soundtrack.update(game.state, game.music_muted or display.minimized, dt)
 
     pygame.quit()
     sys.exit()
