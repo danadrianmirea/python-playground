@@ -686,9 +686,6 @@ class Game:
                 draw.circle(s, GOLD, (x, 243), 5)
                 draw.circle(s, TEXT, (x, 243), 2)
         self.label("You defeated the Devourer and saved all ten lands.", 342, 290, 25, GOLD, True)
-        self.label("At dawn, the mills begin to turn again.", 342, 334, 26, TEXT, True)
-        self.label("In Hearthvale, a child lights the first hearth", 342, 362, 26, TEXT, True)
-        self.label("from the flame you kept alive.", 342, 390, 26, TEXT, True)
         if self.saved:
             self.label(f"+{self.earned:,} XP   /   Campaign saved", 342, 438, 22, ICE, True)
         else:
