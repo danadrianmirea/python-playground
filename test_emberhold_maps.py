@@ -39,6 +39,46 @@ class CampaignTests(unittest.TestCase):
         self.player.spawn = 999
         self.player.next_blessing = 999
 
+    def test_tower_clicks(self):
+        self.start(0, 0)
+        player = self.player
+        player.buttons = []
+        player.action_box = game.pygame.Rect(976, 628, 288, 54)
+        tower = game.Tower("turret", (3, 3), player.buffs["turret"])
+        player.towers[tower.tile] = tower
+        gold, cost = player.gold, tower.upgrade_cost
+
+        def click(button):
+            pos = tuple(tower.pos + (8, 4))
+            player.handle_event(game.pygame.event.Event(game.pygame.MOUSEBUTTONDOWN, button=button, pos=pos))
+
+        click(1)
+        self.assertEqual(player.pending, ("upgrade", tower.tile))
+        click(3)
+        self.assertIsNone(player.pending)
+        player.travel(5)
+        self.assertEqual(player.wisp, tower.pos)
+        self.assertEqual((tower.level, player.gold), (1, gold))
+        click(1)
+        player.travel(.01)
+        self.assertEqual((tower.level, player.gold), (2, gold - cost))
+
+    def test_right_click_cancels_placement_without_moving(self):
+        self.start(0, 0)
+        player = self.player
+        player.buttons = [Mock() for _ in game.TOWER_TYPES]
+        player.arriving = False
+        player.goal = player.wisp.copy()
+        goal = player.goal.copy()
+        for pos in [(100, 100), (game.GRID_W + 10, 300)]:
+            player.handle_event(game.pygame.event.Event(game.pygame.KEYDOWN, key=game.pygame.K_1))
+            self.assertEqual(player.build, "turret")
+            player.handle_event(game.pygame.event.Event(game.pygame.MOUSEBUTTONDOWN, button=3, pos=pos))
+            self.assertIsNone(player.build)
+            self.assertIsNone(player.pending)
+            self.assertEqual(player.goal, goal)
+            self.assertEqual(player.state, "playing")
+
     def test_tower_shortcuts(self):
         self.start(0, 0)
         player = self.player

@@ -1365,7 +1365,8 @@ class Game:
             self.play("back")
             self.state = "retired"
             return True
-        if key == pygame.K_ESCAPE and self.state == "playing" and self.build:
+        right_click = event.type == pygame.MOUSEBUTTONDOWN and event.button == 3
+        if self.state == "playing" and self.build and (key == pygame.K_ESCAPE or right_click):
             self.build = None
             self.notice = ""
             self.play("back")
@@ -1390,23 +1391,16 @@ class Game:
                 return True
         if self.state == "blessing":
             return True
-        right_click = event.type == pygame.MOUSEBUTTONDOWN and event.button == 3
-        if right_click and self.build and event.pos[0] < GRID_W:
-            self.play("back")
-            self.build = None
-            self.command(event.pos)
-        elif right_click:
+        if (click or right_click) and event.pos[0] < GRID_W:
             x, y = event.pos
             tower = self.towers.get((x // TILE, y // TILE))
-            if tower:
+            if click and tower:
                 self.request_upgrade(tower)
-            elif x < GRID_W:
-                self.command(event.pos)
             else:
-                self.pending = self.build = None
-                self.notice = ""
-        elif click and event.pos[0] < GRID_W:
-            self.command(event.pos)
+                self.command(tower.pos if tower else event.pos)
+        elif right_click:
+            self.pending = self.build = None
+            self.notice = ""
         return True
 
     def label(self, msg, x, y, size=22, color=TEXT, center=False):
@@ -1635,7 +1629,7 @@ class Game:
         tower = self.towers.get((mouse[0] // TILE, mouse[1] // TILE))
         if tower and not self.pending and not self.build:
             cost = tower.upgrade_cost
-            hint = f"Right-click to upgrade   {cost} sparks" if cost else "Fully upgraded"
+            hint = f"Left-click to upgrade   {cost} sparks" if cost else "Fully upgraded"
             self.label(hint, center, 525, 21, GOLD, True)
             if self.state == "playing" and cost is not None and self.gold >= cost:
                 x, y = tower.pos + (16, -16)
@@ -1667,7 +1661,7 @@ class Game:
             self.label("Paused", 480, 278, 42, GOLD, True)
             goal = "Defeat the Devourer" if self.stage == len(LANDS)-1 else "Protect the Ember"
             self.label(f"{goal}   /   {LEVEL_TIME}", 480, 322, 23, TEXT, True)
-            self.label("Click to move   /   Right-click to upgrade", 480, 364, 22, TEXT, True)
+            self.label("Right-click to move   /   Left-click a tower to upgrade", 480, 364, 22, TEXT, True)
             sound = "on" if self.muted else "off"
             self.label(f"M   Turn sound {sound}", 480, 398, 21, MUTED, True)
             if not WEB:
