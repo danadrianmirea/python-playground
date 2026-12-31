@@ -691,7 +691,11 @@ class Game:
         self.choice = 0
         self.menu_error = ""
         if page == "title":
-            self.menu_boxes = [pygame.Rect(85, 276+i*76, 378, 60) for i in range(3)]
+            self.title_actions = ("Campaign", "Keeper training")
+            if not WEB:
+                self.title_actions += ("Quit",)
+            self.menu_boxes = [pygame.Rect(85, 276+i*76, 378, 60)
+                               for i in range(len(self.title_actions))]
             self.menu_boxes.append(pygame.Rect(85, 599, 218, 44))
         elif page == "confirm_reset":
             self.menu_boxes = [pygame.Rect(90, 402, 210, 54), pygame.Rect(320, 402, 270, 54)]
@@ -737,9 +741,9 @@ class Game:
                     self.open_menu("campaign")
                 elif self.choice == 1:
                     self.open_menu("training")
-                elif self.choice == 3:
+                elif self.choice == len(self.title_actions):
                     self.open_menu("confirm_reset")
-                else:
+                elif not WEB:
                     return False
             elif self.state == "confirm_reset":
                 if self.choice == 0:
@@ -846,7 +850,7 @@ class Game:
             self.label(f"{ranks}/{len(TRAINING)*MAX_TRAINING} upgrades   /   {bonus}", 64, 115, 23, GOLD)
         for i, box in enumerate(self.menu_boxes):
             active = self.choice == i
-            if title and i == 3:
+            if title and i == len(self.title_actions):
                 draw.rect(s, RED if active else (68, 98, 102), box, 2 if active else 1, 9)
                 self.label("Reset all progress", *box.center, 25, RED if active else TEXT, True)
                 continue
@@ -854,7 +858,7 @@ class Game:
             draw.rect(s, GOLD if active else (68, 98, 102), box, 2 if active else 1, 9)
             if title or i >= len(TRAINING):
                 if title:
-                    name = ("Campaign", "Keeper training", "Quit")[i]
+                    name = self.title_actions[i]
                 elif i == len(TRAINING):
                     name = "Back"
                 elif self.training_action == "next":
@@ -1289,7 +1293,7 @@ class Game:
     def handle_event(self, event):
         if event.type == pygame.QUIT:
             self.save()
-            return False
+            return WEB
         key = event.key if event.type == pygame.KEYDOWN else None
         if key == pygame.K_m:
             self.muted = not self.muted
