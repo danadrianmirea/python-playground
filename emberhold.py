@@ -11,7 +11,7 @@ import sys
 import pygame
 from pygame.math import Vector2
 
-from emberhold_art import Art, shrine_center, stamp
+from emberhold_art import Art, load as load_art, shrine_center, stamp
 
 # ------------------------------------------------------------------ config --
 TILE = 48
@@ -580,13 +580,13 @@ class Game:
         self.muted = False
         self.cards = [pygame.Rect(142+i*340, 210, 316, 310) for i in range(3)]
         self.buttons = [pygame.Rect(976, 260 + i * 75, 288, 68) for i in range(3)]
-        art = pygame.image.load(str(Path(__file__).parent / "assets/emberhold_title.png")).convert()
-        self.cover = pygame.transform.smoothscale(art, (WIDTH, HEIGHT))
+        art = load_art("title").convert()
+        self.cover = art if art.get_size() == (WIDTH, HEIGHT) else pygame.transform.smoothscale(art, (WIDTH, HEIGHT))
         self.logo = pygame.font.SysFont("dejavuserif,georgia", 65, bold=True)
         self.story_action = pygame.Rect(94, 470, 496, 60)
         self.story_back = pygame.Rect(88, 548, 190, 45)
         self.action_box = pygame.Rect(976, 628, 288, 54)
-        self.reset()
+        self.reset(menu_only=True)
         self.open_menu()
 
     @property
@@ -610,7 +610,7 @@ class Game:
         if cost is None:
             return "Keeper fully trained"
         if self.available >= cost:
-            return "Permanent upgrade available"
+            return "Keeper upgrade available"
         return f"{cost - self.available} more XP for your next upgrade"
 
     def story_input(self, key, click, event):
@@ -673,13 +673,24 @@ class Game:
         if self.training_error or level >= MAX_TRAINING or self.available < 50*(level+1):
             self.play("error")
             return
+        self.set_training_level(stat, level + 1)
+
+    def refund(self, stat):
+        level = self.training[stat]
+        if self.training_error or level == 0:
+            self.play("error")
+            return
+        # Available XP is derived from ranks, so lifetime XP stays unchanged.
+        self.set_training_level(stat, level - 1)
+
+    def set_training_level(self, stat, level):
         updated = dict(self.training)
-        updated[stat] += 1
+        updated[stat] = level
         try:
             write_profile(self.legacy + self.earned, updated, self.cleared)
         except OSError:
             self.play("error")
-            self.menu_error = "Could not save upgrade"
+            self.menu_error = "Could not save training"
             return
         self.training = updated
         self.menu_error = ""
@@ -718,7 +729,24 @@ class Game:
             if self.training_action:
                 self.menu_boxes.append(pygame.Rect(270, 594, 402, 50))
 
+    @staticmethod
+    def refund_box(box):
+        return pygame.Rect(box.x + 258, box.y + 35, 175, 30)
+
     def menu_input(self, event, key, click):
+        if (self.state == "training" and self.choice < len(TRAINING)
+                and key in (pygame.K_LEFT, pygame.K_a)):
+            if not getattr(event, "repeat", False):
+                self.refund(list(TRAINING)[self.choice])
+            return True
+        if key == pygame.K_w:
+            key = pygame.K_UP
+        elif key == pygame.K_s or (key == pygame.K_d and self.state != "training"):
+            key = pygame.K_DOWN
+        elif (self.state == "training" and self.choice < len(TRAINING)
+              and key in (pygame.K_RIGHT, pygame.K_d)):
+            key = pygame.K_RETURN
+
         if key == pygame.K_ESCAPE:
             self.play("back")
             self.open_menu()
@@ -755,7 +783,7 @@ class Game:
                         self.play("error")
                         self.menu_error = "Could not save the reset."
                         return True
-                    self.reset(0)
+                    self.reset(menu_only=True)
                     self.play("click")
                 self.open_menu()
             elif self.state == "campaign":
@@ -774,7 +802,11 @@ class Game:
                 self.reset(self.stage + 1 if self.training_action == "next" else self.stage)
                 self.play("start")
             else:
-                self.purchase(list(TRAINING)[self.choice])
+                stat = list(TRAINING)[self.choice]
+                if click and self.training[stat] and self.refund_box(self.menu_boxes[self.choice]).collidepoint(event.pos):
+                    self.refund(stat)
+                else:
+                    self.purchase(stat)
         return True
 
     def draw_campaign(self):
@@ -884,13 +916,20 @@ class Game:
             self.label(preview+" "+unit, box.x+20, box.y+42, 21, ICE)
             for j in range(MAX_TRAINING):
                 draw.rect(s, GOLD if j<n else (63, 81, 87),
-                          (box.x+262+j*17, box.y+29, 13, 14), border_radius=2)
+                          (box.x+262+j*17, box.y+(13 if n else 29), 13, 14), border_radius=2)
+            if n:
+                refund = self.refund_box(box)
+                draw.rect(s, (43, 69, 74), refund, border_radius=6)
+                self.label(f"Refund {50*n} XP", *refund.center, 21, ICE, True)
             price = "MAX" if n == MAX_TRAINING else f"{cost} XP"
             self.label(price, box.right-80, box.centery, 26, GOLD if self.available >= cost else MUTED, True)
         error = "Cannot read profile" if self.training_error else self.menu_error
-        self.label(error or "Up / Down to select     Enter to confirm     M for sound", 66, 672, 21, RED if error else TEXT)
+        hint = "Up / Down or W / D to select     Enter to confirm     M for sound"
+        if self.state == "training":
+            hint = "W/S select     Left or A refund     Right or D upgrade     Enter confirm     M sound"
+        self.label(error or hint, 66, 672, 21, RED if error else TEXT)
 
-    def reset(self, index=0):
+    def reset(self, index=0, *, menu_only=False):
         try:
             self.legacy, self.training, self.cleared = load_profile()
             self.training_error = False
@@ -908,7 +947,8 @@ class Game:
         self.entries = [tile_center(tile) for tile in dict.fromkeys(path[0] for path in paths)]
         self.gate = self.routes[0][-1]
         self.spawn_count = 0
-        self.art.terrain((GRID_W, GRID_H), TILE, self.routes, self.path)
+        if not menu_only:
+            self.art.terrain((GRID_W, GRID_H), TILE, self.routes, self.path)
         self.buffs = {k: dict(damage=1, cooldown=1, range=0,
                               splash=0, slow=0) for k in UNITS}
         spirit = self.buffs["wisp"]
@@ -1248,9 +1288,19 @@ class Game:
             self.schedule_blessing()
             self.state = "playing"
         else:
-            self.play("select")
-            self.build = list(TOWER_TYPES)[index]
+            kind = list(TOWER_TYPES)[index]
+            cost = TOWER_TYPES[kind]["cost"]
             self.notice = ""
+            if self.build == kind:
+                self.build = None
+                self.play("back")
+            elif self.gold < cost:
+                self.build = None
+                self.notice = f"Need {cost-self.gold} more sparks"
+                self.play("error")
+            else:
+                self.build = kind
+                self.play("select")
 
     def command(self, pos):
         self.arriving = False
@@ -1315,6 +1365,11 @@ class Game:
             self.play("back")
             self.state = "retired"
             return True
+        if key == pygame.K_ESCAPE and self.state == "playing" and self.build:
+            self.build = None
+            self.notice = ""
+            self.play("back")
+            return True
         if (key == pygame.K_ESCAPE or (click and self.action_box.collidepoint(event.pos))) and self.state in ("playing", "paused"):
             self.play("pause" if self.state == "playing" else "resume")
             self.state = "paused" if self.state == "playing" else "playing"
@@ -1324,6 +1379,13 @@ class Game:
             return True
         for i, button in enumerate(self.cards if self.state == "blessing" else self.buttons):
             if key == pygame.K_1 + i or (click and button.collidepoint(event.pos)):
+                if key is not None and self.state == "playing":
+                    if getattr(event, "repeat", False):
+                        return True
+                    if self.build == list(TOWER_TYPES)[i]:
+                        if pygame.Rect(0, 0, GRID_W, GRID_H).collidepoint(self.mouse_pos):
+                            self.command(self.mouse_pos)
+                        return True
                 self.choose(i)
                 return True
         if self.state == "blessing":
@@ -1699,6 +1761,7 @@ class GameWindow:
             self.minimized = False
         elif event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
             pos = self.mouse_position(event.pos)
+            game.mouse_pos = pos
             if pos == (-1, -1):
                 return True
             event = pygame.event.Event(event.type, dict(event.dict, pos=pos))

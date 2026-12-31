@@ -1,7 +1,7 @@
 """Build Emberhold for itch.io with Python 3.12.
 
-python release_tower_defense.py                     # all supported targets
-python release_tower_defense.py Web Linux Windows   # or select individual targets
+python release_emberhold.py                     # all supported targets
+python release_emberhold.py Web Linux Windows   # or select individual targets
 
 Linux uses .venv/game-release when available.
 Install pygame-ce==2.5.8 pyinstaller==6.16.0 pygbag==0.9.3 with pip.
@@ -29,15 +29,38 @@ CHANNELS = {
 }
 
 
-def stage_game(stage):
-    for name in ("tower_defense.py", "emberhold_art.py"):
+def stage_game(stage, *, web_build=False):
+    for name in ("emberhold.py", "emberhold_art.py"):
         shutil.copyfile(ROOT / name, stage / name)
     (stage / "assets").mkdir()
     sounds = Path("assets/emberhold_sfx")
     shutil.copytree(ROOT / sounds, stage / sounds)
+    if web_build:
+        env = build_env(web=True)
+        env["SDL_VIDEODRIVER"] = "dummy"
+        subprocess.run([sys.executable, "-c",
+                        "from release_emberhold import prepare_web_art; prepare_web_art()"],
+                       cwd=ROOT, env=dict(env, EMBERHOLD_OUTPUT=str(stage / "assets")), check=True)
+        return
     for part in ("title", "grass", "sprites", "towers", "shrines"):
         asset = Path("assets") / f"emberhold_{part}.png"
         shutil.copyfile(ROOT / asset, stage / asset)
+
+
+def prepare_web_art():
+    import os
+    import pygame
+    from emberhold import WIDTH, HEIGHT, GRID_W, GRID_H
+    from emberhold_art import Art, load
+
+    output = Path(os.environ["EMBERHOLD_OUTPUT"])
+    pygame.display.init()
+    pygame.display.set_mode((1, 1))
+    art = Art(export=output)
+    for name, image, size in (("title", load("title"), (WIDTH, HEIGHT)),
+                              ("grass", art.grass, (GRID_W, GRID_H))):
+        pygame.image.save(pygame.transform.smoothscale(image, size),
+                          str(output / f"emberhold_{name}.jpg"))
 
 
 def desktop(stage, target):
@@ -45,7 +68,7 @@ def desktop(stage, target):
     run = desktop_runner(stage, windows)
     run("-m", "PyInstaller", "--onefile", "--windowed",
         "--name", "Emberhold", "--workpath", f"build/{target}",
-        "--add-data", "assets:assets", "tower_defense.py")
+        "--add-data", "assets:assets", "emberhold.py")
     exe = stage / "dist" / ("Emberhold.exe" if windows else "Emberhold")
     with exe.open("rb") as stream:
         if not stream.read(4).startswith(b"MZ" if windows else b"\x7fELF"):
@@ -58,16 +81,16 @@ def desktop(stage, target):
 def web(stage):
     app = stage / "emberhold"
     app.mkdir()
-    stage_game(app)
+    stage_game(app, web_build=True)
     (app / "main.py").write_text("""import asyncio
 import platform
 import pygame
-import tower_defense
+import emberhold
 
 async def main():
     platform.window.gameLoading("Preparing the title screen...")
     try:
-        await tower_defense.main()
+        await emberhold.main()
     except Exception:
         platform.window.gameFailed()
         raise
@@ -100,6 +123,10 @@ asyncio.run(main())
     gate = html.index("    if not platform.window.MM.UME:")
     resume = html.index("    # start async top level machinery", gate)
     html = html[:gate] + html[resume:]
+    # Our tarfile loader never mounts an APK. Skip the blocking BrowserFS
+    # script, which the hosted runtime no longer reliably serves.
+    html = "".join(line for line in html.splitlines(keepends=True)
+                   if not ('<script src="' in line and '/browserfs.min.js"' in line))
     for old, new in (
         ('<meta charset="UTF-8">', ''),
         ('<html lang="en-us">', '<html lang="en-us"><meta charset="UTF-8">'),

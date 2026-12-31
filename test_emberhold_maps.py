@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-import tower_defense as game
+import emberhold as game
 
 
 class CampaignTests(unittest.TestCase):
@@ -28,6 +28,7 @@ class CampaignTests(unittest.TestCase):
     def setUp(self):
         self.player = game.Game.__new__(game.Game)
         self.player.art = Mock()
+        self.player.sounds = {}
         self.player.play = Mock()
         self.profile = self.enterContext(patch.object(game, "load_profile"))
         self.write = self.enterContext(patch.object(game, "write_profile"))
@@ -37,6 +38,69 @@ class CampaignTests(unittest.TestCase):
         self.player.reset(index)
         self.player.spawn = 999
         self.player.next_blessing = 999
+
+    def test_tower_shortcuts(self):
+        self.start(0, 0)
+        player = self.player
+        player.buttons = [Mock() for _ in game.TOWER_TYPES]
+
+        def press(number, repeat=False):
+            player.handle_event(game.pygame.event.Event(
+                game.pygame.KEYDOWN, key=game.pygame.K_1 + number - 1, repeat=repeat))
+
+        player.gold = 100
+        tile = next((x, 0) for x in range(game.COLS) if (x, 0) not in player.path)
+        player.mouse_pos = tuple(map(int, game.tile_center(tile)))
+        for number, kind in enumerate(game.TOWER_TYPES, 1):
+            press(number)
+            press(number, repeat=True)
+            self.assertEqual(player.build, kind)
+            press(number)
+            self.assertIsNone(player.build)
+            self.assertEqual(player.pending, (kind, tile))
+            player.pending = None
+
+        press(1)
+        player.mouse_pos = (game.GRID_W, 10)
+        press(1)
+        self.assertEqual(player.build, "turret")
+        escape = game.pygame.event.Event(game.pygame.KEYDOWN, key=game.pygame.K_ESCAPE)
+        player.handle_event(escape)
+        self.assertIsNone(player.build)
+        self.assertEqual(player.state, "playing")
+        player.handle_event(escape)
+        self.assertEqual(player.state, "paused")
+        player.handle_event(escape)
+
+        press(1)
+        press(2)
+        self.assertEqual(player.build, "cannon")
+        self.assertEqual(player.gold, 100)
+        player.gold = 99
+        press(1)
+        self.assertEqual(player.build, "turret")
+        press(2)
+        self.assertIsNone(player.build)
+        self.assertIsNone(player.pending)
+        self.assertEqual(player.gold, 99)
+
+    def test_menu_shortcuts(self):
+        self.start(0, 0)
+        player = self.player
+        player.open_menu()
+        event = Mock(type=game.pygame.KEYDOWN, repeat=False)
+        for key, choice in [(game.pygame.K_d, 1), (game.pygame.K_w, 0)]:
+            player.menu_input(event, key, False)
+            self.assertEqual(player.choice, choice)
+
+        player.open_menu("training")
+        for index, key in enumerate((game.pygame.K_d, game.pygame.K_RIGHT)):
+            player.menu_input(event, key, False)
+            self.assertEqual(player.training[list(game.TRAINING)[index]], 1)
+            player.menu_input(event, game.pygame.K_s, False)
+        player.choice = len(game.TRAINING)
+        player.menu_input(event, game.pygame.K_d, False)
+        self.assertEqual(player.state, "training")
 
     def test_finale_thins_regular_spawns_before_boss(self):
         for index in (8, 9):
@@ -71,6 +135,8 @@ class CampaignTests(unittest.TestCase):
         p.lives = 0
         p.earned = 1
         p.update(.02)
+        self.assertEqual(p.state, "falling")
+        p.update(game.FALL_DURATION)
         self.assertEqual(p.state, "lost")
         self.assertEqual(self.write.call_args.args[2], 0)
         self.start(0, 6)
@@ -112,6 +178,8 @@ class CampaignTests(unittest.TestCase):
         p.enemies.sprites()[0].escaped = True
         p.elapsed = game.DURATION
         p.update(.02)
+        self.assertEqual(p.state, "falling")
+        p.update(game.FALL_DURATION)
         self.assertEqual(p.state, "lost")
         p.open_menu("training", outcome=p.state)
         self.assertEqual(p.training_action, "replay")

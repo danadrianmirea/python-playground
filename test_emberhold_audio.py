@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 import pygame
 
-import release_tower_defense as release
-import tower_defense as game
+import release_emberhold as release
+import emberhold as game
 
 
 class AudioTests(unittest.TestCase):
@@ -18,7 +18,7 @@ class AudioTests(unittest.TestCase):
             if not pygame.mixer.get_init():
                 pygame.mixer.init()
                 self.addCleanup(pygame.mixer.quit)
-            with patch.object(game, "__file__", str(root / "tower_defense.py")):
+            with patch.object(game, "__file__", str(root / "emberhold.py")):
                 sounds = game.sound_effects()
             self.assertEqual(set(sounds), set(game.SOUND_MIX))
             for key, (_, clip) in sounds.items():

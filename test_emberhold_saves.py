@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import tower_defense as game
+import emberhold as game
 
 
 class ProfileTests(unittest.TestCase):
@@ -16,7 +16,7 @@ class ProfileTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
         self.enterContext(patch.object(Path, "home", return_value=self.home))
-        self.enterContext(patch.object(game, "__file__", str(self.home / "tower_defense.py")))
+        self.enterContext(patch.object(game, "__file__", str(self.home / "emberhold.py")))
         self.enterContext(patch.object(game, "PROFILE", self.home / "data" / "profile.json"))
 
     def test_platform_paths(self):
@@ -42,6 +42,35 @@ class ProfileTests(unittest.TestCase):
         player.earned = 0
         self.assertEqual(player.available, 75)
         self.assertEqual(player.training["damage"], 1)
+
+    def test_refund_and_reallocate(self):
+        player = game.Game.__new__(game.Game)
+        player.legacy = 150
+        player.earned = 0
+        player.cleared = 2
+        player.training = dict.fromkeys(game.TRAINING, 0)
+        player.training_error = False
+        player.play = lambda sound: None
+        player.open_menu("training")
+        stat, other = list(game.TRAINING)[:2]
+        player.purchase(stat)
+        player.purchase(stat)
+        event = SimpleNamespace(type=game.pygame.KEYDOWN, repeat=False)
+        player.menu_input(event, game.pygame.K_LEFT, False)
+        self.assertEqual(player.available, 100)
+        with patch.object(game, "write_profile", side_effect=OSError):
+            player.menu_input(event, game.pygame.K_a, False)
+        self.assertEqual(player.available, 100)
+        player.menu_input(event, game.pygame.K_a, False)
+        player.refund(stat)
+        self.assertEqual(player.available, 150)
+        player.purchase(other)
+        total, levels, cleared = game.load_profile()
+        self.assertEqual((total, levels[stat], levels[other], cleared), (150, 0, 1, 2))
+        event.type = game.pygame.MOUSEBUTTONDOWN
+        event.pos = player.refund_box(player.menu_boxes[1]).center
+        player.menu_input(event, None, True)
+        self.assertEqual(player.available, 150)
 
     def test_source_migration_only_once(self):
         xp = self.home / "emberhold_xp.txt"

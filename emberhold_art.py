@@ -75,7 +75,8 @@ def keeper_flame(frame):
 
 
 def load(name):
-    return pg.image.load(str(ASSETS / f"emberhold_{name}.png"))
+    suffix = "jpg" if (ASSETS / "emberhold_title.jpg").is_file() and name in ("title", "grass") else "png"
+    return pg.image.load(str(ASSETS / f"emberhold_{name}.{suffix}"))
 
 
 def sprite(sheet, bounds, size):
@@ -234,9 +235,24 @@ def route_markers(routes, colors, tile):
 
 
 class Art:
-    def __init__(self):
+    def __init__(self, *, export=None):
+        # Web releases contain the final premultiplied sprites. Use the same
+        # crop and scale code here at build time as on the desktop.
+        packed = (ASSETS / "emberhold_title.jpg").is_file()
+        sheets = {}
+
+        def frame(name, atlas, bounds, size):
+            filename = f"emberhold_{name}.png"
+            if packed:
+                return pg.image.load(str(ASSETS / filename)).convert_alpha()
+            if atlas not in sheets:
+                sheets[atlas] = load(atlas).convert_alpha()
+            image = sprite(sheets[atlas], bounds, size)
+            if export is not None:
+                pg.image.save(image, str(export / filename))
+            return image
+
         self.grass = load("grass").convert()
-        sheet = load("sprites").convert_alpha()
         # The painted atlas uses slightly different gutters for each row.
         self.sprites = {}
         sizes = [(32,51),(51,53),(51,52),(34,31),
@@ -248,15 +264,13 @@ class Art:
             row, col = divmod(i, 4)
             x = [0,313,626,939,1254]
             bounds = (x[col],rows[row],x[col+1]-x[col],rows[row+1]-rows[row])
-            self.sprites[i] = sprite(sheet, bounds, size)
-        shrines = load("shrines").convert_alpha()
-        cell = shrines.get_width() // 2
-        self.ember = sprite(shrines, (0, 0, cell, shrines.get_height()), (98, 102))
-        self.portal = sprite(shrines, (cell, 0, cell, shrines.get_height()), (84, 86))
+            self.sprites[i] = frame(f"unit_{i}", "sprites", bounds, size)
+        self.ember = frame("ember", "shrines", (0, 0, 887, 887), (98, 102))
+        self.portal = frame("portal", "shrines", (887, 0, 887, 887), (84, 86))
         self.spark = pg.transform.smoothscale(self.sprites[0], (15,23))
         self.power_icons = {
-            "hunt": sprite(sheet, (940,936,314,318), (45,62)),
-            "orbit": sprite(sheet, (626,936,312,318), (62,57)),
+            "hunt": frame("hunt", "sprites", (940,936,314,318), (45,62)),
+            "orbit": frame("orbit", "sprites", (626,936,312,318), (62,57)),
         }
         self.blades = [pg.transform.rotate(self.sprites[14], a) for a in range(0,360,12)]
         self.seekers = [pg.transform.rotate(self.sprites[15], a) for a in range(0,360,12)]
@@ -269,18 +283,17 @@ class Art:
         self.tower_icons = {}
         self.tower_buttons = {}
         self.towers = {}
-        sheet = load("towers").convert_alpha()
         for row, kind in enumerate(("turret","cannon","frost")):
             for col in range(3):
                 x = (0,407,805,1254)
                 y = (0,394,774,1254)
                 bounds = (x[col],y[row],x[col+1]-x[col],y[row+1]-y[row])
                 if col == 0:
-                    self.tower_icons[kind] = sprite(sheet, bounds, ((48,64,54)[row], 68))
-                    self.tower_buttons[kind] = sprite(sheet, bounds, ((33,42,36)[row], 46))
+                    self.tower_icons[kind] = frame(f"{kind}_icon", "towers", bounds, ((48,64,54)[row], 68))
+                    self.tower_buttons[kind] = frame(f"{kind}_button", "towers", bounds, ((33,42,36)[row], 46))
                 # Grow upward while keeping the footprint within one tile.
                 width = ((37,43,48),(43,46,48),(39,44,48))[row][col]
-                self.towers[kind,col+1] = sprite(sheet, bounds, (width, 54 + col*8))
+                self.towers[kind,col+1] = frame(f"{kind}_rank_{col}", "towers", bounds, (width, 54 + col*8))
         self.forest = []
         self.motes = []
 

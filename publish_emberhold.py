@@ -1,6 +1,6 @@
 """Publish Emberhold to itch.io with Butler.
 
-Run python3 publish_tower_defense.py to publish the existing Windows, web and Linux
+Run python3 publish_emberhold.py to publish the existing Windows, web and Linux
 builds from dist/emberhold. Pass --rebuild to build them first.
 On first use, enter the project URL and authorize Butler in your browser.
 After the first push, set the project type to HTML and enable browser play
@@ -16,9 +16,9 @@ import subprocess
 import sys
 from zipfile import ZipFile
 
-import release_tower_defense as release
+import release_emberhold as release
 
-PROJECT_FILE = Path.home() / ".config" / "tower_defense" / "itch-project"
+PROJECT_FILE = Path.home() / ".config" / "emberhold" / "itch-project"
 CHANNELS = release.CHANNELS
 
 
@@ -67,7 +67,7 @@ def main():
         subprocess.run([butler, "login"], check=True)
         return
 
-    target = args.project or os.getenv("TOWER_DEFENSE_ITCH_PROJECT")
+    target = args.project or os.getenv("EMBERHOLD_ITCH_PROJECT")
     if not target:
         target = PROJECT_FILE.read_text().strip() if PROJECT_FILE.exists() else ""
     if not target and not args.dry_run:

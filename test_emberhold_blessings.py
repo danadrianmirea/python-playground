@@ -2,7 +2,7 @@ import random
 import unittest
 from unittest.mock import Mock, patch
 
-import tower_defense as game
+import emberhold as game
 
 
 class BlessingTests(unittest.TestCase):
