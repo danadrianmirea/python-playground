@@ -35,6 +35,8 @@ class AudioTests(unittest.TestCase):
                 self.assertIs(next(clips), variants[0])
                 for clip in variants:
                     self.assertGreater(clip.get_length(), .05, key)
+                    if key == "lost":
+                        self.assertAlmostEqual(clip.get_length(), game.FALL_DURATION, delta=.5)
             player = game.Game.__new__(game.Game)
             player.music_muted = False
             player.sounds = sounds
@@ -65,27 +67,30 @@ class AudioTests(unittest.TestCase):
                           "won", "retired", "training", "confirm_reset", "confirm_quit", "confirm_retire"):
                 with self.subTest(state=state):
                     score.update(state, False, 1)
-                    music.set_volume.assert_called_with(.40)
+                    music.set_volume.assert_called_with(.60)
             score.update("paused", True, .01)
             music.set_volume.assert_called_with(0)
             score.update("playing", False, .5)
             self.assertGreater(score.volume, 0)
             score.update("training", False, 1)
-            self.assertEqual(score.volume, .40)
+            self.assertEqual(score.volume, .60)
             music.load.assert_called_once()
             self.assertEqual(Path(music.load.call_args.args[0]).name, "menu.ogg")
             music.play.assert_called_once_with(loops=-1)
 
-    def test_defeat_silences_music_until_leaving_results(self):
+    def test_music_returns_on_defeat_menu_unless_muted(self):
         with patch.object(pygame.mixer, "get_init", return_value=(44100, -16, 2)), \
                 patch.object(pygame.mixer, "music") as music:
             score = game.Soundtrack()
             score.update("playing", False, 1)
-            for state in ("falling", "lost"):
-                score.update(state, False, .01)
-                music.set_volume.assert_called_with(0)
-            score.update("training", True, 1)
+            score.update("falling", False, .01)
             music.set_volume.assert_called_with(0)
-            score.update("training", False, .1)
+            score.update("lost", False, .1)
             self.assertGreater(score.volume, 0)
+            self.assertLess(score.volume, .60)
+            score.update("lost", False, 1)
+            music.set_volume.assert_called_with(.60)
+            score.update("falling", True, .01)
+            score.update("lost", True, 1)
+            music.set_volume.assert_called_with(0)
             music.play.assert_called_once_with(loops=-1)

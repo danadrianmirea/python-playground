@@ -294,6 +294,17 @@ class CampaignTests(unittest.TestCase):
             self.assertEqual(p.state, "won")
             self.assertEqual(self.write.call_args.args[2], index+1)
 
+    def test_final_victory_returns_to_title_instead_of_training(self):
+        p = self.player
+        last = len(game.LANDS) - 1
+        for stage, cleared in ((0, 0), (last, last), (last, last + 1)):
+            self.start(stage, cleared)
+            p.elapsed = game.DURATION - .01
+            p.update(.02)
+            self.assertEqual(p.campaign_victory, stage == last)
+            p.handle_event(game.pygame.event.Event(game.pygame.KEYDOWN, key=game.pygame.K_RETURN))
+            self.assertEqual(p.state, "title" if stage == last else "training")
+
     def test_locked_loss_and_replay(self):
         with self.assertRaises(ValueError):
             self.start(1, 0)
@@ -301,10 +312,13 @@ class CampaignTests(unittest.TestCase):
         p = self.player
         p.lives = 0
         p.earned = 1
+        p.play.reset_mock()
         p.update(.02)
         self.assertEqual(p.state, "falling")
+        p.play.assert_called_once_with("lost")
         p.update(game.FALL_DURATION)
         self.assertEqual(p.state, "lost")
+        p.play.assert_called_once_with("lost")
         self.assertEqual(self.write.call_args.args[2], 0)
         self.start(0, 6)
         p.elapsed = game.DURATION - .01

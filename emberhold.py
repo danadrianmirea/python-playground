@@ -28,7 +28,7 @@ CONFIRM_KEYS = (pygame.K_RETURN, pygame.K_d, pygame.K_RIGHT)
 
 DURATION = 300
 EMBER_LIVES = 10
-FALL_DURATION = 10.0
+FALL_DURATION = 6.0
 LEVEL_TIME = f"{DURATION // 60}:{DURATION % 60:02}"
 BOSS_TIME = DURATION - 30
 BLESSING_INTERVAL = (18, 30)
@@ -544,8 +544,8 @@ class Soundtrack:
     def update(self, state, muted, dt):
         if not self.enabled:
             return
-        muted = muted or state in ("falling", "lost")
-        self.volume = 0.0 if muted else min(.40, self.volume + dt * .512)
+        muted = muted or state == "falling"
+        self.volume = 0.0 if muted else min(.60, self.volume + dt * .768)
 
         music = pygame.mixer.music
         if not muted and not self.started:
@@ -651,8 +651,13 @@ class Game:
             return "Keeper upgrade available"
         return f"{cost - self.available} more XP for your next upgrade"
 
+    @property
+    def campaign_victory(self):
+        return self.state == "won" and self.stage == len(LANDS) - 1
+
     def story_input(self, key, click, event):
-        back = key in BACK_KEYS or (click and self.story_back.collidepoint(event.pos))
+        back = key in BACK_KEYS or (click and not self.campaign_victory
+                                   and self.story_back.collidepoint(event.pos))
         advance = ((key in CONFIRM_KEYS and not getattr(event, "repeat", False))
                    or (click and self.story_action.collidepoint(event.pos)))
         if not (back or advance):
@@ -662,15 +667,46 @@ class Game:
             if not self.saved:
                 return
         self.play("back" if back else "click")
-        self.open_menu("title" if back else "training", outcome=self.state)
+        self.open_menu("title" if back or self.campaign_victory else "training", outcome=self.state)
+
+    def draw_epilogue(self):
+        s = self.screen
+        t = self.animation - self.story_start
+        self.label("CAMPAIGN COMPLETE", 342, 145, 24, GOLD, True)
+        self.label("Congratulations, Keeper!", 342, 193, 49, TEXT, True)
+        # One ember rekindles for each land, in campaign order.
+        for i in range(len(LANDS)):
+            x = 342 + (2*i - len(LANDS) + 1) * 23
+            age = t - i * .13
+            draw.circle(s, (65, 65, 60), (x, 243), 7)
+            if age >= 0:
+                pulse = round(2 * math.sin(age * 3))
+                draw.circle(s, (111, 58, 32), (x, 243), 12 + pulse)
+                draw.circle(s, (238, 116, 38), (x, 243), 8)
+                draw.circle(s, GOLD, (x, 243), 5)
+                draw.circle(s, TEXT, (x, 243), 2)
+        self.label("You defeated the Devourer and saved all ten lands.", 342, 290, 25, GOLD, True)
+        self.label("At dawn, the mills begin to turn again.", 342, 334, 26, TEXT, True)
+        self.label("In Hearthvale, a child lights the first hearth", 342, 362, 26, TEXT, True)
+        self.label("from the flame you kept alive.", 342, 390, 26, TEXT, True)
+        if self.saved:
+            self.label(f"+{self.earned:,} XP   /   Campaign saved", 342, 438, 22, ICE, True)
+        else:
+            self.label("Save failed. Press Enter to try again.", 342, 438, 22, RED, True)
+        draw.rect(s, GOLD, self.story_action, border_radius=9)
+        self.label("Return to main menu" if self.saved else "Save progress", 116, 491, 28, INK)
+        self.label("Enter / D / Right", 450, 494, 20, INK)
+        self.label("Thank you for playing Emberhold.", 342, 572, 24, MUTED, True)
 
     def draw_story(self):
         s = self.screen
         s.blit(self.cover, (0, 0))
         draw.rect(s, (10, 28, 35), (54, 100, 588, 520), border_radius=18)
+        if self.campaign_victory:
+            self.draw_epilogue()
+            return
         title = {"lost": "The Ember fell. Your spirit survived.",
-                 "won": ("The Devourer has fallen." if self.stage == len(LANDS)-1
-                         else f"You protected {self.land.name}!"),
+                 "won": f"You protected {self.land.name}!",
                  "retired": "The Keeper returns."}[self.state]
         seconds = int(self.elapsed)
         self.label(f"LAND {self.stage+1}   /   {self.land.name.upper()}     /     {seconds//60}:{seconds%60:02}", 94, 148, 23, GOLD)
@@ -691,13 +727,10 @@ class Game:
                 draw.rect(s, GOLD, (94, 416, width, 6), border_radius=3)
         action = "Train your Keeper" if self.available >= (self.next_cost or math.inf) else "View training"
         if self.saved and self.state == "won":
-            if self.stage + 1 < len(LANDS):
-                next_land = LANDS[self.stage + 1]
-                status = "Unlocked" if self.new_clear else "Next"
-                self.label(f"{status}   /   {self.stage+2}. {next_land.name}", 94, 435, 24, ICE)
-                action = "Train for the next land"
-            else:
-                self.label("All ten lands are safe.", 94, 435, 24, ICE)
+            next_land = LANDS[self.stage + 1]
+            status = "Unlocked" if self.new_clear else "Next"
+            self.label(f"{status}   /   {self.stage+2}. {next_land.name}", 94, 435, 24, ICE)
+            action = "Train for the next land"
         if self.state == "lost":
             action = "Train and replay"
         if not self.saved:
@@ -1288,9 +1321,6 @@ class Game:
     def update(self, dt):
         self.animation += dt
         if self.state == "falling":
-            impact_time = FALL_DURATION * .16
-            if self.fall_time < impact_time <= self.fall_time + dt:
-                self.play("lost")
             self.fall_time += dt
             if self.fall_time >= FALL_DURATION:
                 self.state = "lost"
@@ -1337,11 +1367,11 @@ class Game:
             self.state = "falling"
             self.fall_time = 0.0
             self.build = self.pending = None
-            if self.sounds:
-                pygame.mixer.fadeout(350)
+            self.play("lost")
             self.save()
         elif self.elapsed >= DURATION and not self.enemies:
             self.state = "won"
+            self.story_start = self.animation
             self.new_clear = self.stage == self.cleared
             self.cleared = max(self.cleared, self.stage + 1)
         elif self.next_blessing <= self.elapsed < DURATION:
