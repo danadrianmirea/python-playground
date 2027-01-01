@@ -750,7 +750,6 @@ class Game:
     def draw_world(self):
         s, system, z = self.s, self.system, self.zoom
         t = self.f.elapsed * STEP + (0 if self.f.result else self.clock)
-        pg.draw.circle(s, '#bb5362', self.project(system.center), round(system.size*z), 2)
         rings = set()
         for obj in system.bodies:
             if obj.orbit:
