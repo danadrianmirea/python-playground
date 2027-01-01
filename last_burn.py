@@ -203,6 +203,7 @@ class Game:
         self.s = screen
         rng = random.Random(98)
         self.stars = [(rng.random(),rng.random(),rng.choice([45,65,90,135,210])) for _ in range(950)]
+        self.blocked_keys = set()
         self.level = 0
         self.reset()
 
@@ -230,6 +231,14 @@ class Game:
     def render_position(self):
         # Extrapolate only the sub-tick remainder, never across a full step.
         return self.f.p if self.f.result else self.f.p + self.f.v*self.clock
+
+    def focus_ship(self):
+        if self.saved_view is not None:
+            self.zoom = self.saved_view[1]
+        self.saved_view = self.pan = None
+        self.zoom = max(.45, self.zoom)
+        self.follow = True
+        self.track()
 
     def track(self):
         self.cam = self.render_position() + V(self.s.get_width()*.21,0)/self.zoom
@@ -264,6 +273,25 @@ class Game:
         self.f.burn(self.thrust(KEY_ANGLES[key], KEY_BURST))
         self.cache_key = None
 
+    def sync_thrust(self, pressed):
+        # A level reset clears repeat timers without generating a new KEYDOWN.
+        # Also retire stale timers if a KEYUP was lost.
+        down = {key for key in KEY_ANGLES if pressed[key]}
+        self.blocked_keys.intersection_update(down)
+        for key in list(self.held_keys):
+            if key not in down:
+                del self.held_keys[key]
+        if self.paused:
+            self.blocked_keys.update(down)
+        elif not self.f.result:
+            for key in KEY_ANGLES:
+                if key in down and key not in self.held_keys and key not in self.blocked_keys:
+                    self.start_thrust(key)
+
+    def start_thrust(self, key):
+        self.fire_key(key)
+        self.held_keys[key] = REPEAT_DELAY
+
     def event(self,e):
         if e.type == pg.KEYDOWN:
             if e.key == pg.K_r:
@@ -286,19 +314,22 @@ class Game:
                     self.cam = self.system.center + V(0,12/self.zoom)
             elif e.key == pg.K_SPACE and not self.f.result:
                 self.paused = not self.paused
+                self.blocked_keys.update(self.held_keys)
                 self.held_keys.clear()
                 self.drag = self.aim = None
-            elif e.key in KEY_ANGLES and not self.paused:
-                self.fire_key(e.key)
-                self.held_keys[e.key] = REPEAT_DELAY
+                if not self.paused:
+                    self.focus_ship()
+            elif e.key in KEY_ANGLES:
+                if self.paused:
+                    self.blocked_keys.add(e.key)
+                elif e.key not in self.blocked_keys:
+                    self.start_thrust(e.key)
             elif e.key == pg.K_f:
-                self.saved_view = None
-                self.zoom = max(.45,self.zoom)
-                self.follow = True
-                self.track()
+                self.focus_ship()
             elif e.key == pg.K_ESCAPE:
                 self.drag = None
         elif e.type == pg.KEYUP:
+            self.blocked_keys.discard(e.key)
             self.held_keys.pop(e.key, None)
         elif e.type == pg.WINDOWFOCUSLOST:
             self.held_keys.clear()
@@ -524,6 +555,8 @@ def main():
             if event.type == pg.VIDEORESIZE and (event.w<800 or event.h<540):
                 pg.display.set_mode((max(800,event.w),max(540,event.h)),pg.RESIZABLE)
             game.event(event)
+        if pg.key.get_focused():
+            game.sync_thrust(pg.key.get_pressed())
         game.update(dt)
         game.draw()
         pg.display.flip()

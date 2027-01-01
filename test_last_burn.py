@@ -163,3 +163,54 @@ class FlightTests(unittest.TestCase):
         game.event(toggle)
         self.assertFalse(game.follow)
         self.assertEqual(game.cam, V(16, 42))
+
+    def test_resume_refocuses_ship(self):
+        game = Game(pg.Surface((800, 540)))
+        space = pg.event.Event(pg.KEYDOWN, key=pg.K_SPACE)
+        for use_map in (False, True):
+            game.event(space)
+            if use_map:
+                game.event(pg.event.Event(pg.KEYDOWN, key=pg.K_m))
+            game.event(pg.event.Event(pg.MOUSEBUTTONDOWN, button=3, pos=(100,100)))
+            game.event(pg.event.Event(pg.MOUSEMOTION, pos=(500,300)))
+            self.assertFalse(game.follow)
+            game.event(space)
+            self.assertTrue(game.follow)
+            self.assertIsNone(game.saved_view)
+            self.assertIsNone(game.pan)
+            self.assertEqual(game.zoom, .6)
+            self.assertEqual(game.project(game.render_position()), V(232,270))
+
+    def test_held_right_across_level_switch(self):
+        from collections import defaultdict
+        game = Game(pg.Surface((800, 540)))
+        for key in (pg.K_RIGHT, pg.K_d):
+            pressed = defaultdict(bool, {key: True})
+            game.event(pg.event.Event(pg.KEYDOWN, key=key))
+            for level in range(10):
+                game.event(pg.event.Event(pg.KEYDOWN, key=pg.K_0+level))
+                game.sync_thrust(pressed)
+                self.assertEqual(game.f.v, V(95, 5))
+                for _ in range(3):
+                    game.sync_thrust(pressed)
+                    game.update(.1)
+                self.assertEqual(game.f.fuel, game.system.fuel-10)
+            # Even without a release event, repeats stop.
+            game.sync_thrust(defaultdict(bool))
+            self.assertFalse(game.held_keys)
+
+    def test_keyboard_poll_does_not_queue_paused_keys(self):
+        from collections import defaultdict
+        game = Game(pg.Surface((800, 540)))
+        space = pg.event.Event(pg.KEYDOWN, key=pg.K_SPACE)
+        pressed = defaultdict(bool, {pg.K_RIGHT: True})
+        game.sync_thrust(pressed)
+        game.event(space)
+        pressed[pg.K_d] = True
+        game.sync_thrust(pressed)
+        game.event(space)
+        game.sync_thrust(pressed)
+        self.assertEqual(game.f.v, V(95, 5))
+        game.sync_thrust(defaultdict(bool))
+        game.sync_thrust(pressed)
+        self.assertGreater(game.f.v.y, 5)
