@@ -15,6 +15,7 @@ from last_burn_systems import SYSTEMS, TYPES
 V = pg.Vector2
 STEP = 1 / 120
 PLAYBACK_RATE = 2.0  # Simulation seconds per real second
+WARP_TIME = .9       # Escape animation length in real seconds
 # Per real second at normal gameplay speed.
 THRUST_RATE = 40.0
 FUEL_RATE = 12.0
@@ -797,7 +798,78 @@ class Game:
         g = self.project(system.gate)
         radius = round(system.radius*z)
         draw_gate(s,g,radius,system,t)
+        if self.f.result == 'Escaped' and self.finish_time < WARP_TIME:
+            self.draw_warp_gate(g,radius)
         return g
+
+    def warp_ship(self, g, progress):
+        """Pose of the ship as the gate pulls it straight into its core."""
+        offset = self.project(self.render_position()) - g
+        pos = g + offset*(1 - progress)
+        heading = self.heading()
+        if offset.length_squared() > 1e-9:
+            turn = heading.angle_to(-offset)
+            heading = heading.rotate(turn*min(1., progress*3))
+        return pos, heading, 1.15*(1 - progress)
+
+    def draw_warp_gate(self, g, r):
+        s, t = self.s, self.finish_time
+        e = (t / WARP_TIME)**2
+        # Inward-spiralling streaks accelerate as the gate draws the ship in.
+        for i in range(40):
+            phase = (i/40 + t*(1.1 + 1.4*e)) % 1
+            radius = r*(1 - phase)
+            if radius < 2:
+                continue
+            angle = i*137.5 + t*260 + phase*150
+            length = max(3, r*(.05 + .10*phase))
+            a = g + V(radius,0).rotate(angle)
+            b = g + V(max(0,radius - length),0).rotate(angle + 9)
+            colour = (round(70 + 130*phase), round(190 + 55*phase), round(180 + 65*phase))
+            pg.draw.aaline(s, colour, a, b)
+        shades = [(8,48,52),(12,82,84),(18,122,120),(28,172,164),(58,240,220)]
+        glow(s, g, min(160,max(12,round(r*.55))), shades[min(4,int(e*4.999))])
+
+    def draw_warp_wake(self, g, progress):
+        for k in range(10,0,-1):
+            e0 = max(0., progress - k*.03)
+            e1 = max(0., progress - (k-1)*.03)
+            if e1 <= e0:
+                continue
+            a, _, _ = self.warp_ship(g, e0)
+            b, _, _ = self.warp_ship(g, e1)
+            fade = 1 - k/11
+            colour = (round(30 + 150*fade), round(110 + 130*fade), round(140 + 105*fade))
+            pg.draw.aaline(self.s, colour, a, b)
+
+    def draw_warp_burst(self, g, r):
+        age = self.finish_time - WARP_TIME
+        if not 0 <= age < .7:
+            return
+        s = self.s
+        u = age / .7
+        fade = 1 - u
+        if age < .24:
+            k = 1 - age / .24
+            glow(s, g, 96, (round(12*k), round(130*k), round(148*k)))
+        radius = max(2, round(r*(.4 + 1.1*(1 - (1-u)**2))))
+        width = max(1, round(4*fade))
+        clip = s.get_clip() or s.get_rect()
+        box = pg.Rect(round(g.x - radius - width), round(g.y - radius - width),
+                      round(2*(radius + width)) + 1,
+                      round(2*(radius + width)) + 1).clip(clip)
+        if box.w and box.h:
+            ring = pg.Surface(box.size, pg.SRCALPHA)
+            pg.draw.circle(ring, (100,243,203,round(200*fade)),
+                           (round(g.x - box.x), round(g.y - box.y)), radius, width)
+            s.blit(ring, box.topleft)
+        tint = pg.Color(MINT)
+        spread = 1 - (1-u)**3
+        for i in range(54):
+            d = V(1,0).rotate(i*137.5)
+            point = g + d*(r*(.1 + .5*spread) + spread*55*math.sin(i*8)**2)
+            colour = tint.lerp(pg.Color('#193247'), 1 - fade)
+            pg.draw.line(s, colour, point, point + d*(2 + 12*fade), 1 + int(fade))
 
     def audio_status(self):
         music = "off" if self.muted else "on"
@@ -863,31 +935,42 @@ class Game:
         for i,p in enumerate(self.path):
             pg.draw.circle(s,RED if self.outcome in ('Impact', 'Missed exit') and i>=len(self.path)-10 else color,self.project(p),2 if i%5==0 else 1)
         pos = self.project(self.render_position())
+        escaped = f.result == 'Escaped'
+        warp = min(1., self.finish_time / WARP_TIME)**2 if escaped else 0.
+        ship_pos, ship_dir, ship_scale = pos, self.heading(), 1.15
+        if escaped:
+            ship_pos, ship_dir, ship_scale = self.warp_ship(g, warp)
         tail = f.trails[-1][-18:]
         for j,point in enumerate(tail):
             strength = (j+1)/len(tail)
             end = self.project(tail[j+1]) if j+1<len(tail) else pos
             pg.draw.line(s,(45,110+int(100*strength),152+int(100*strength)),
                          self.project(point),end,1+int(3*strength))
-        if f.result != 'Impact':
-            ship(s,pos,self.heading(),1.15,f.flame if f.flash else None)
+        if escaped and warp < 1:
+            self.draw_warp_wake(g, warp)
+        if f.result != 'Impact' and (not escaped or warp < 1):
+            ship(s,ship_pos,ship_dir,ship_scale,f.flame if f.flash and not escaped else None)
         if f.flash and not f.result:
             age = (f.elapsed % 24)/24 if self.powered else 1-f.flash/.24
             for i in range(12):
                 direction = -f.flame.normalize().rotate(17*math.sin(i*9))
                 spark = pos + direction*(14+age*(25+i*4))
                 pg.draw.aaline(s,GOLD,spark,spark+direction*4)
-        if f.result in ('Impact','Escaped') and self.finish_time < 1:
+        if f.result == 'Impact' and self.finish_time < 1:
             age = self.finish_time
-            tint = GOLD if f.result == 'Impact' else MINT
             if age < .32:
-                glow(s,pos,96,(185,68,16) if tint==GOLD else (12,130,148))
+                glow(s,pos,96,(185,68,16))
             for i in range(54):
                 d = V(1,0).rotate(i*137.5)
                 point = pos+d*(12+(1-(1-age)**3)*(35+91*math.sin(i*8)**2))
-                pg.draw.line(s,tint,point,point+d*(1-age)*13,1+int(2*(1-age)))
+                pg.draw.line(s,GOLD,point,point+d*(1-age)*13,1+int(2*(1-age)))
+        if escaped:
+            self.draw_warp_burst(g, round(self.system.radius*z))
         self.draw_nozzles(pos)
-        for target,name,tint in [(g,'EXIT',MINT),(pos,'SHIP',WHITE)]:
+        targets = [(g,'EXIT',MINT)]
+        if not (escaped and warp >= 1):
+            targets.append((ship_pos,'SHIP',WHITE))
+        for target,name,tint in targets:
             safe = pg.Rect(46,58,w-92,h-104)
             if name == "EXIT" and safe.inflate(60,40).collidepoint(target):
                 continue
@@ -912,7 +995,8 @@ class Game:
         self.draw_sidebar()
         if self.paused:
             label(s,'PAUSED',(w//2,72),20,GOLD,'center',True)
-        if f.result or self.system.inside(f.p):
+        warp_done = not escaped or self.finish_time >= WARP_TIME
+        if warp_done and (f.result or self.system.inside(f.p)):
             panel(s,(w//2-180,94,360,68))
             title, hint = 'Follow the gate chevrons', 'Adjust course inside the circle'
             if f.result == 'Escaped':
