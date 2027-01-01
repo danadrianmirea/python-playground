@@ -475,12 +475,21 @@ class Game:
         pg.draw.line(s,'#233852',(left,214),(right,214))
         if self.mouse_nozzle is not None:
             side, action = NOZZLES[self.mouse_nozzle]
-            label(s,side+' thruster',(left,249),15,GOLD,bold=True)
-            label(s,action,(left,274),14,WHITE)
+            label(s,side+' thruster',(left,245),15,GOLD,bold=True)
+            label(s,action,(left,267),14,WHITE)
         elif not f.result and not self.paused:
-            label(s,'Hold near the ship',(left,249),14,WHITE,bold=True)
-            label(s,'Fire the thruster on',(left,274),13,MUTED)
-            label(s,'the side you click.',(left,293),13,MUTED)
+            label(s,'Hold near the ship',(left,245),14,WHITE,bold=True)
+            label(s,'Fire the thruster on',(left,267),13,MUTED)
+            label(s,'the side you click.',(left,284),13,MUTED)
+        if not f.result and not self.paused:
+            label(s,'Keyboard',(left,310),14,WHITE,bold=True)
+            for i,(key,action) in enumerate([('S / ↓','Accelerate'),
+                                             ('W / ↑','Brake'),
+                                             ('A / ←','Thrust left'),
+                                             ('D / →','Thrust right')]):
+                y = 330 + i*17
+                label(s,action,(left,y),13,MUTED)
+                label(s,key,(right,y),13,WHITE,'midright',True)
         shortcuts = [('M','Back' if self.saved_view else 'Map'),
                      ('Space','Resume' if self.paused else 'Pause'),
                      ('R','Restart'),('Esc','Menu')]
