@@ -1,24 +1,31 @@
 """Last Burn • run with python last_burn.py"""
 import math
+from collections import deque
 import random
+import time
 from functools import lru_cache
 
 import pygame as pg
 
+from last_burn_systems import SYSTEMS, TYPES
+
 V = pg.Vector2
 STEP = 1 / 120
-FUEL = 125
-GATE = V(2480, -320)
-RADIUS = 218
-OUT = V(1, -0.22).normalize()
-LIMIT = math.cos(math.radians(32))
-# Center, radius, gravitational parameter, highlight and shadow
-BODIES = [
-    (V(1110, 420), 145, 4300000, 'ffdb88', 'ed5229'),
-    (V(580, -365), 86, 780000, '8bdbe9', '24518d'),
-    (V(1670, -110), 102, 1100000, 'ffb68f', '863755'),
-    (V(2110, -800), 55, 350000, 'cab7fd', '615099'),
-]
+PLAYBACK_RATE = 2.0  # Simulation seconds per real second
+KEY_BURST = 5
+REPEAT_DELAY = 0.25
+REPEAT_INTERVAL = 0.10
+THRUSTERS = (
+    (pg.K_s, pg.K_DOWN, 0, 'S ↓ REAR'),
+    (pg.K_a, pg.K_LEFT, -90, 'A ← LEFT'),
+    (pg.K_d, pg.K_RIGHT, 90, 'D → RIGHT'),
+    (pg.K_w, pg.K_UP, 180, 'W ↑ BRAKE'),
+)
+KEY_ANGLES = {key: angle for letter, arrow_key, angle, _ in THRUSTERS
+              for key in (letter, arrow_key)}
+
+FIRST = SYSTEMS[0]
+GATE, OUT, SUN, SYSTEM_RADIUS = FIRST.gate, FIRST.out, FIRST.center, FIRST.size
 WHITE = '#eff5ff'
 MUTED = '#9bafc8'
 MINT = '#64f3cb'
@@ -27,55 +34,72 @@ RED = '#ff776e'
 PANEL = '#101d31'
 
 
-SUN = BODIES[0][0]
-SYSTEM_RADIUS = 2300
-
-
-def gravity(p):
-    a = V()
-    for center, _, mu, *_ in BODIES:
-        d = center - p
-        a += d * (mu / max(1, d.length_squared()) ** 1.5)
-    return a
-
-
-def inside(p):
-    return p.distance_squared_to(GATE) <= RADIUS ** 2
-
-
-def advance(p, v):
-    half = v + gravity(p) * (STEP / 2)
-    p = p + half * STEP
-    v = half + gravity(p) * (STEP / 2)
-    if any(p.distance_squared_to(c) <= r*r for c, r, *_ in BODIES):
-        return p, v, 'Impact'
-    if inside(p) and v.dot(OUT) > v.length() * LIMIT:
+def advance(p, v, system=FIRST, tick=0, stride=1):
+    # Kick-drift-kick with moving sources sampled at the ends of the step.
+    t = tick * STEP
+    dt = STEP * stride
+    half = v + gravity(p, system, t) * (dt / 2)
+    p = p + half * dt
+    t += dt
+    if system.warp:
+        entry, exit_pos, angle = system.warp
+        if p.distance_squared_to(entry) <= TYPES['rift'][0]**2:
+            p = exit_pos.copy()
+            half = half.rotate(angle)
+    v = half + gravity(p, system, t) * (dt / 2)
+    for cloud in system.mist:
+        if p.distance_squared_to(cloud.center) < cloud.radius**2:
+            v *= math.exp(-.034*dt)
+    for obj in system.solids:
+        if p.distance_squared_to(obj.at(t)) <= obj.radius**2:
+            return p, v, 'Impact'
+    if system.inside(p) and v.dot(system.out) > v.length() * system.limit:
         return p, v, 'Escaped'
-    if p.distance_squared_to(SUN) > SYSTEM_RADIUS ** 2:
+    if p.distance_squared_to(system.center) > system.size**2:
         return p, v, 'Missed exit'
     return p, v, None
 
 
-def forecast(p, v):
-    points = []
-    for i in range(24 * 120):
-        p, v, result = advance(p, v)
-        if i % 12 == 0 or result:
-            points.append(p)
-        if result:
-            break
-    return points, result
+def gravity(p, system, t):
+    a = V()
+    for obj in system.masses:
+        d = obj.at(t) - p
+        a += d * (obj.mu / max(1, d.length_squared()) ** 1.5)
+    return a
+
+
+class Prediction:
+    """Extend the exact simulation incrementally, retiring points as we fly."""
+    def __init__(self, p, v, system, tick):
+        self.p, self.v, self.system, self.tick = p, v, system, tick
+        self.points = deque()
+        self.result = None
+
+    def extend(self, now, budget, stride=1):
+        while self.points and self.points[0][0] <= now:
+            self.points.popleft()
+        end = min(now + 2880, self.tick + budget * stride)
+        while self.tick < end and not self.result:
+            self.p, self.v, self.result = advance(self.p, self.v, self.system, self.tick, stride)
+            self.tick += stride
+            if stride > 1 or self.tick % 12 == 0 or self.result:
+                self.points.append((self.tick, self.p))
+
+
+def forecast(p, v, system=FIRST, tick=0):
+    prediction = Prediction(p, v, system, tick)
+    prediction.extend(tick, 2880)
+    return [p for _,p in prediction.points], prediction.result
 
 
 class Flight:
-    def __init__(self):
+    def __init__(self, system=FIRST):
+        self.system = system
         self.p, self.v = V(), V(95, 0)
-        self.fuel = FUEL
-        self.paused = True
+        self.fuel = system.fuel
         self.result = None
         self.elapsed = 0
-        self.trail = []
-        self.pending = V()
+        self.trails = [[]]
         self.flame = V()
         self.flash = 0
 
@@ -85,28 +109,19 @@ class Flight:
         cost = min(self.fuel, impulse.length())
         self.fuel -= cost
         impulse = impulse.normalize() * cost
-        if self.paused:
-            self.pending += impulse
-        else:
-            self.v += impulse
-            self.flame, self.flash = impulse, .24
-
-    def toggle(self):
-        if self.result:
-            return
-        self.paused = not self.paused
-        if not self.paused and self.pending:
-            self.v += self.pending
-            self.flame, self.flash = self.pending, .24
-            self.pending = V()
+        self.v += impulse
+        self.flame, self.flash = impulse, .24
 
     def tick(self):
-        if self.paused or self.result:
+        if self.result:
             return
         if self.elapsed % 8 == 0:
-            self.trail.append(self.p)
-            self.trail = self.trail[-800:]
-        self.p, self.v, self.result = advance(self.p, self.v)
+            self.trails[-1].append(self.p)
+            self.trails[-1] = self.trails[-1][-800:]
+        old = self.p
+        self.p, self.v, self.result = advance(self.p, self.v, self.system, self.elapsed)
+        if self.p.distance_squared_to(old) > 500**2:
+            self.trails.append([])
         self.elapsed += 1
         self.flash = max(0, self.flash - STEP)
 
@@ -135,8 +150,9 @@ def arrow(s, a, b, color, width=2):
 
 
 @lru_cache(None)
-def planet(index):
-    _, _, _, light, dark = BODIES[index]
+def planet(kind):
+    _, _, light, dark = TYPES[kind]
+    index = 0 if kind in ('sun','red','dwarf') else 1
     img = pg.Surface((768, 768), pg.SRCALPHA)
     rng = random.Random(index)
     hi, lo = pg.Color('#'+light), pg.Color('#'+dark)
@@ -156,12 +172,27 @@ def planet(index):
     return img
 
 
+@lru_cache(28)
+def scaled_planet(kind, radius):
+    size = int(radius*3.84)
+    return pg.transform.smoothscale(planet(kind),(size,size))
+
+
+@lru_cache(4)
+def mist(radius):
+    image = pg.Surface((2*radius,2*radius),pg.SRCALPHA)
+    for r in range(radius,0,-2):
+        pg.draw.circle(image,(84,119,255,round(30+70*(1-r/radius))), (radius,radius),r)
+    return image
+
+
 def ship(s, p, d, scale, flame=None):
     n = d.rotate(90)
     def shape(color, coords):
         pg.draw.polygon(s,color,[p+(x*d+y*n)*scale for x,y in coords])
     if flame:
         arrow(s,p,p-flame.normalize()*(24+flame.length()*.6),GOLD,5)
+    shape(GOLD,[(14,-3),(19,-2),(19,2),(14,3)])
     shape(WHITE,[(19,0),(-13,-12),(-8,0),(-13,12)])
     shape('#4986ae',[(8,0),(-7,-5),(-4,0),(-7,5)])
     shape(MINT,[(-9,-4),(-13,0),(-9,4)])
@@ -172,59 +203,115 @@ class Game:
         self.s = screen
         rng = random.Random(98)
         self.stars = [(rng.random(),rng.random(),rng.choice([45,65,90,135,210])) for _ in range(950)]
+        self.level = 0
         self.reset()
 
-    def reset(self):
-        self.f = Flight()
+    def reset(self, level=None):
+        if level is not None:
+            self.level = level
+        self.system = SYSTEMS[self.level]
+        self.f = Flight(self.system)
         self.zoom = .60
+        # Build textures before flight so approaching a new body never has to paint it.
+        for obj in self.system.bodies:
+            if obj.kind not in ("rift", "hole", "mist"):
+                scaled_planet(obj.kind, round(obj.radius*self.zoom))
         self.follow = True
         self.drag = self.pan = None
+        self.held_keys = {}
+        self.paused = False
+        self.saved_view = None
         self.clock = 0
         self.cache_key = None
+        self.aim = None
+        self.path, self.outcome = [], None
         self.track()
 
+    def render_position(self):
+        # Extrapolate only the sub-tick remainder, never across a full step.
+        return self.f.p if self.f.result else self.f.p + self.f.v*self.clock
+
     def track(self):
-        self.cam = self.f.p + V(self.s.get_width()*.21,0)/self.zoom
+        self.cam = self.render_position() + V(self.s.get_width()*.21,0)/self.zoom
 
     def project(self,p):
         return (p-self.cam)*self.zoom + V(self.s.get_rect().center)
 
     def heading(self):
-        v = self.f.v + self.f.pending
+        v = self.f.v
         return v.normalize() if v else V(1,0)
 
     def controls(self):
         h = self.s.get_height()
-        return [(V(69,h-81),0,'REAR'),(V(161,h-81),90,'PORT'),(V(253,h-81),-90,'STBD')]
+        return [(V(69 + i*92,h-81), angle, name)
+                for i, (_, _, angle, name) in enumerate(THRUSTERS)]
+
+    def thrust(self, angle, power):
+        power = min(power, self.f.fuel)
+        if angle == 180:
+            if power >= self.f.v.length():
+                return -self.f.v
+            return -self.heading() * power
+        return self.heading().rotate(angle) * power
 
     def impulse(self):
         if not self.drag:
             return V()
         start, angle, cursor = self.drag
-        return self.heading().rotate(angle)*min(self.f.fuel, start.distance_to(cursor)**1.5 * .025)
+        return self.thrust(angle, start.distance_to(cursor)**1.5 * .025)
+
+    def fire_key(self, key):
+        self.f.burn(self.thrust(KEY_ANGLES[key], KEY_BURST))
+        self.cache_key = None
 
     def event(self,e):
         if e.type == pg.KEYDOWN:
             if e.key == pg.K_r:
                 self.reset()
-            elif e.key == pg.K_SPACE:
-                self.f.toggle()
-                self.cache_key = None
+            elif pg.K_0 <= e.key <= pg.K_9:
+                self.reset((e.key - pg.K_1) % 10)
+            elif e.key == pg.K_RETURN and self.f.result == 'Escaped':
+                self.reset((self.level+1) % len(SYSTEMS))
+            elif e.key == pg.K_m:
+                self.pan = None
+                if self.saved_view is not None:
+                    self.follow, self.zoom, self.cam = self.saved_view
+                    self.saved_view = None
+                    if self.follow:
+                        self.track()
+                else:
+                    self.saved_view = self.follow, self.zoom, self.cam.copy()
+                    self.follow = False
+                    self.zoom = min(self.s.get_width()-80, self.s.get_height()-280)/(2*self.system.size)
+                    self.cam = self.system.center + V(0,12/self.zoom)
+            elif e.key == pg.K_SPACE and not self.f.result:
+                self.paused = not self.paused
+                self.held_keys.clear()
+                self.drag = self.aim = None
+            elif e.key in KEY_ANGLES and not self.paused:
+                self.fire_key(e.key)
+                self.held_keys[e.key] = REPEAT_DELAY
             elif e.key == pg.K_f:
+                self.saved_view = None
+                self.zoom = max(.45,self.zoom)
                 self.follow = True
                 self.track()
             elif e.key == pg.K_ESCAPE:
                 self.drag = None
+        elif e.type == pg.KEYUP:
+            self.held_keys.pop(e.key, None)
+        elif e.type == pg.WINDOWFOCUSLOST:
+            self.held_keys.clear()
         elif e.type == pg.MOUSEWHEEL:
             offset = V(pg.mouse.get_pos()) - V(self.s.get_rect().center)
             old = self.zoom
-            self.zoom = min(2.5,max(.16,old*1.15**e.y))
+            self.zoom = min(2.5,max(.015,old*1.15**e.y))
             self.cam += offset*(1/old-1/self.zoom)
             self.follow = False
         elif e.type == pg.MOUSEBUTTONDOWN:
             if e.button in (2,3) or e.button == 1 and e.pos[1] < self.s.get_height()-130:
                 self.pan = V(e.pos)
-            elif e.button == 1 and not self.f.result and self.f.fuel:
+            elif e.button == 1 and not self.paused and not self.f.result and self.f.fuel:
                 for pos, angle, _ in self.controls():
                     if abs(pos.x-e.pos[0])<43 and abs(pos.y+10-e.pos[1])<42:
                         self.drag = V(e.pos), angle, V(e.pos)
@@ -244,7 +331,13 @@ class Game:
                 self.drag = None
 
     def update(self,dt):
-        self.clock += min(dt,.1)
+        dt = 0 if self.paused else min(dt, .1)
+        for key in self.held_keys:
+            self.held_keys[key] -= dt
+            if self.held_keys[key] <= 1e-9:
+                self.fire_key(key)
+                self.held_keys[key] += REPEAT_INTERVAL
+        self.clock += dt * PLAYBACK_RATE
         while self.clock >= STEP:
             self.f.tick()
             self.clock -= STEP
@@ -252,11 +345,84 @@ class Game:
             self.drag = None
         if self.follow:
             self.track()
-        key = (self.f.elapsed//10, tuple(self.f.v + self.f.pending + self.impulse()) if self.f.paused else None,
-               tuple(self.impulse()), self.f.flash > .22, self.f.result)
+        f = self.f
+        if self.drag:
+            # Rapidly changing aim uses a coarser preview. Rebuild at full
+            # physics resolution as soon as the burst is committed.
+            if self.aim is None:
+                self.aim = Prediction(f.p, f.v+self.impulse(), self.system, f.elapsed)
+            self.aim.extend(f.elapsed, 84, stride=12)
+            if self.aim.result or self.aim.tick >= f.elapsed + 2880:
+                self.path = [p for _,p in self.aim.points]
+                self.outcome = self.aim.result
+                self.aim = None
+            self.cache_key = None
+            return
+        self.aim = None
+        key = (self.level, f.result)
         if self.cache_key != key:
-            self.path, self.outcome = forecast(self.f.p,self.f.v+self.f.pending+self.impulse()) if not self.f.result else ([],None)
+            self.prediction = Prediction(f.p, f.v+self.impulse(), self.system, f.elapsed)
             self.cache_key = key
+        if not f.result:
+            self.prediction.extend(f.elapsed, 140 if self.level < 5 else 64)
+        self.path = [p for _,p in self.prediction.points]
+        self.outcome = self.prediction.result
+
+    def draw_world(self):
+        s, system, z = self.s, self.system, self.zoom
+        t = self.f.elapsed * STEP + (0 if self.f.result else self.clock)
+        pg.draw.circle(s, '#bb5362', self.project(system.center), round(system.size*z), 2)
+        rings = set()
+        for obj in system.bodies:
+            if obj.orbit:
+                ring = (*obj.center, obj.orbit)
+                if ring not in rings:
+                    pg.draw.circle(s, '#1c3049', self.project(obj.center), round(obj.orbit*z), 1)
+                    rings.add(ring)
+        for obj in system.bodies:
+            p = self.project(obj.at(t))
+            kind = obj.kind
+            r = max(2, round(obj.radius*z))
+            if not s.get_rect().inflate(r*5,r*5).collidepoint(p):
+                continue
+            if kind == 'rift':
+                for i in range(3):
+                    a = 2*t+i*math.tau/3
+                    pg.draw.lines(s,'#56fffe',False,[p+V(r*j/32,0).rotate_rad(a+j*.11) for j in range(1,33)],2)
+                pg.draw.circle(s,MINT,p,r,1)
+                label(s,'IN',p-V(0,r+12),11,MINT,'center')
+                continue
+            if kind == 'comet':
+                tail = (p-self.project(obj.center)).rotate(-90 if obj.speed>0 else 90)
+                pg.draw.line(s,'#315976',p,p+tail.normalize()*r*4,max(1,r//3))
+            if kind == 'hole':
+                pg.draw.circle(s,'#080616',p,r)
+                pg.draw.circle(s,GOLD,p,r,3)
+                pg.draw.ellipse(s,'#ff9944',(p.x-r*2,p.y-r*.4,r*4,r*.8),2)
+                continue
+            if kind == 'mist':
+                s.blit(mist(r),p-V(r,r))
+                continue
+            img = scaled_planet(kind,r)
+            s.blit(img,img.get_rect(center=p))
+            if kind == 'repulsor' and r >= 7:
+                for i in range(6):
+                    d = V(1,0).rotate(i*60)
+                    arrow(s,p+d*r,p+d*(r+14),'#fa8bff')
+        if system.warp:
+            _, dest, _ = system.warp
+            p = self.project(dest)
+            pg.draw.circle(s,MINT,p,max(2,round(100*z)),2)
+            label(s,'OUT',p,11,MINT,'center')
+        g = self.project(system.gate)
+        radius = round(system.radius*z)
+        pg.draw.circle(s,'#103336',g,radius)
+        pg.draw.circle(s,MINT,g,radius,2)
+        for a in (-system.tolerance,system.tolerance):
+            pg.draw.line(s,'#327268',g,g+system.out.rotate(a)*radius,2)
+        arrow(s,g-system.out*radius*.5,g+system.out*radius*.8,MINT,3)
+        label(s,'EXIT',g+V(0,-radius-16),14,MINT,'center',True)
+        return g
 
     def draw(self):
         s, f, z = self.s, self.f, self.zoom
@@ -265,30 +431,19 @@ class Game:
         for x,y,b in self.stars:
             pos = ((x*w-self.cam.x*b*.0006)%w,(y*h-self.cam.y*b*.0006)%h)
             pg.draw.circle(s,(b,b,min(255,b+35)),pos,1.6 if b>180 else 1)
-        pg.draw.circle(s, '#bb5362', self.project(SUN), round(SYSTEM_RADIUS*z), 2)
-        remaining = SYSTEM_RADIUS - f.p.distance_to(SUN)
+        g = self.draw_world()
+        remaining = self.system.size - f.p.distance_to(self.system.center)
         if remaining < 350 and not f.result:
             label(s, f'System boundary in {math.ceil(remaining)} units', (w//2, 105), 15, RED, 'center', True)
-        for i,(c,r,*_) in enumerate(BODIES):
-            p = self.project(c)
-            radius = int(r*z*1.92)
-            if s.get_rect().collidepoint(p) or s.get_rect().inflate(radius*2,radius*2).collidepoint(p):
-                img = pg.transform.smoothscale(planet(i),(radius*2,radius*2))
-                s.blit(img,p-V(radius,radius))
-        g = self.project(GATE)
-        radius = int(RADIUS*z)
-        pg.draw.circle(s,'#103336',g,radius)
-        pg.draw.circle(s,MINT,g,radius,2)
-        for a in (-32,32):
-            pg.draw.line(s,'#327268',g,g+OUT.rotate(a)*radius,2)
-        arrow(s,g-OUT*radius*.5,g+OUT*radius*.8,MINT,3)
-        label(s,'EXIT',g+V(0,-radius-16),14,MINT,'center',True)
-        if len(f.trail)>1:
-            pg.draw.lines(s,'#477699',False,[self.project(p) for p in f.trail],2)
+        elif not f.result and f.elapsed < 720:
+            label(s, self.system.hint, (w//2, 100), 14, WHITE, 'center')
+        for line in f.trails:
+            if len(line)>1:
+                pg.draw.lines(s,'#477699',False,[self.project(p) for p in line],2)
         color = MINT if self.outcome=='Escaped' else WHITE
         for i,p in enumerate(self.path):
             pg.draw.circle(s,RED if self.outcome in ('Impact', 'Missed exit') and i>=len(self.path)-10 else color,self.project(p),2 if i%5==0 else 1)
-        pos = self.project(f.p)
+        pos = self.project(self.render_position())
         ship(s,pos,self.heading(),1,f.flame if f.flash else None)
         dv = self.impulse()
         if dv:
@@ -305,10 +460,11 @@ class Game:
                     label(s,name,edge-unit*43,13,tint,'center',True)
         panel(s,(18,16,w-36,62))
         label(s,'LAST BURN',(36,38),19,WHITE,bold=True)
-        label(s,'01   /   FIRST LIGHT',(36,60),11,MUTED)
-        status = f.result or ('PAUSED' if f.paused else 'IN FLIGHT')
-        label(s,status.upper(),(w*.33,47),16,RED if f.result in ('Impact', 'Missed exit') else GOLD if f.paused else MINT,'center',True)
-        label(s,f'SPEED   {f.v.length():.1f}',(w*.47,47),14)
+        label(s,f'{self.level+1:02}   /   {self.system.name.upper()}',(36,60),11,MUTED)
+        status = f.result or ("PAUSED" if self.paused else "IN FLIGHT")
+        label(s,status.upper(),(w*.33,47),16,RED if f.result in ('Impact', 'Missed exit') else MINT,'center',True)
+        label(s,f'SPEED   {f.v.length():.1f}',(w*.47,36),14)
+        label(s,'1–9 / 0   Levels    M   Back' if self.saved_view else '1–9 / 0   Levels    M   Map',(w*.47,59),11,MUTED)
         label(s,f'{z:.0%}    /    {"FOLLOW" if self.follow else "FREE CAM"}',(w-38,47),13,MUTED,'midright')
         panel(s,(18,h-132,w-36,114))
         for center,angle,name in self.controls():
@@ -320,39 +476,47 @@ class Game:
             arrow(s,center+d*13,center+d*26,tint)
             pg.draw.circle(s,GOLD,center-d*13,3)
             label(s,name,center+V(0,35),10,WHITE,'center',True)
-        x = 317
-        label(s,f'FUEL   {f.fuel:.1f} / {FUEL}',(x,h-103),14,WHITE,bold=True)
+        x = 409
+        label(s,f'FUEL   {f.fuel:.1f} / {self.system.fuel}',(x,h-103),14,WHITE,bold=True)
         pg.draw.rect(s,'#314760',(x,h-84,180,8))
-        pg.draw.rect(s,GOLD,(x,h-84,180*f.fuel/FUEL,8))
-        pg.draw.rect(s,MINT,(x,h-84,180*max(0,f.fuel-dv.length())/FUEL,8))
-        label(s,f'Burst   {dv.length():.1f}' if self.drag else ('Burn queued' if f.pending else 'Drag a thruster'),(x,h-51),14,GOLD)
+        pg.draw.rect(s,GOLD,(x,h-84,180*f.fuel/self.system.fuel,8))
+        pg.draw.rect(s,MINT,(x,h-84,180*max(0,f.fuel-dv.length())/self.system.fuel,8))
+        label(s,f'Burst   {dv.length():.1f}' if self.drag else ("Thrust disabled" if self.paused else "Tap, hold or drag"),(x,h-51),14,GOLD)
         if w>=790:
-            label(s,'SPACE   Pause / fly     R   Retry',(525,h-103),13)
-            label(s,'Drag map   Pan     Wheel   Zoom',(525,h-77),13,MUTED)
-            label(s,'F   Follow ship     Esc   Cancel drag',(525,h-51),13,MUTED)
-        if w>=1070:
+            label(s,"Space   Resume" if self.paused else "Space   Pause    R   Retry",(604,h-103),13)
+            label(s,'Drag: pan   Wheel: zoom',(604,h-77),13,MUTED)
+            label(s,'F   Follow    Esc   Cancel',(604,h-51),13,MUTED)
+        if w>=1100:
             label(s,'ENTER THE EXIT',(w-41,h-99),13,MINT,'midright',True)
-            label(s,'Match the arrow within 32°',(w-41,h-72),13,WHITE,'midright')
-            label(s,'Preview   24 seconds',(w-41,h-49),12,MUTED,'midright')
+            label(s,f'Match the arrow within {self.system.tolerance}°',(w-41,h-72),13,WHITE,'midright')
+            label(s,f'Preview   {24 / PLAYBACK_RATE:g} seconds',(w-41,h-49),12,MUTED,'midright')
         if self.drag:
             a,_,b = self.drag
             pg.draw.line(s,GOLD,a,b,2)
             pg.draw.circle(s,GOLD,b,6,2)
             label(s,f'{dv.length():.1f}',b-V(0,22),15,GOLD,'center',True)
-        if f.result or inside(f.p):
+        if f.result or self.system.inside(f.p):
             panel(s,(w//2-180,94,360,68))
             label(s,f.result or 'Align with the exit arrow',(w//2,115),19,MINT if f.result=='Escaped' else GOLD,'center',True)
-            label(s,'Press R to fly again' if f.result else 'Adjust course inside the circle',(w//2,143),14,WHITE,'center')
+            label(s,('Enter   Next level     R   Retry' if f.result=='Escaped' else 'Press R to fly again') if f.result else 'Adjust course inside the circle',(w//2,143),14,WHITE,'center')
 
 
 def main():
+    from pygame._sdl2 import Window
+
     pg.init()
     screen = pg.display.set_mode((1200,760),pg.RESIZABLE)
     pg.display.set_caption('Last Burn')
+    # Let the window manager reserve space for desktop panels and decorations.
+    window = Window.from_display_module()
+    window.maximize()
     game = Game(screen)
     clock = pg.time.Clock()
+    last_time = time.perf_counter()
     while True:
-        dt = clock.tick(60)/1000
+        clock.tick(120)
+        now = time.perf_counter()
+        dt, last_time = now-last_time, now
         for event in pg.event.get():
             if event.type == pg.QUIT:
                 pg.quit()
