@@ -80,10 +80,13 @@ class FlightTests(unittest.TestCase):
         game = tutorial(pg.Surface((1200, 760)))
         f = game.f
         self.assertNotEqual(forecast(f.p, f.v)[1], 'Escaped')
-        start = game.controls()[1][0]
-        for kind, pos in [(pg.MOUSEBUTTONDOWN, start), (pg.MOUSEMOTION, start-V(0,52)),
-                          (pg.MOUSEBUTTONUP, start-V(0,52))]:
-            game.event(pg.event.Event(kind, pos=pos, button=1))
+        # Ship points right. Fire its starboard nozzle for a quarter second.
+        start = game.project(f.p)+V(0,60)
+        game.event(pg.event.Event(pg.MOUSEBUTTONDOWN, pos=start, button=1))
+        for _ in range(30):
+            game.update(1/120)
+        game.event(pg.event.Event(pg.MOUSEBUTTONUP, pos=start, button=1))
+        self.assertAlmostEqual(f.fuel, 122)
         for _ in range(24):
             game.update(1/120)
         self.assertEqual(game.outcome, 'Escaped')
@@ -145,11 +148,11 @@ class FlightTests(unittest.TestCase):
             game.event(pg.event.Event(pg.KEYDOWN, key=key))
 
         press(pg.K_s)
-        start = game.controls()[0][0]
+        start = game.project(game.f.p)-V(60,0)
         down = pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=start)
         game.event(down)
         press(pg.K_SPACE)
-        self.assertIsNone(game.drag)
+        self.assertIsNone(game.mouse_nozzle)
         press(pg.K_LEFT)
         game.event(down)
         press(pg.K_m)
@@ -256,7 +259,7 @@ class FlightTests(unittest.TestCase):
         game.burn(V(5,0))
         game.burn(V(0, 100))
         game.burn(V(5,0))
-        self.assertEqual(cues, ['thrust', 'warning', 'thrust'])
+        self.assertEqual(cues, ['warning'])
 
     def test_end_cues_once(self):
         for p, v, expected in [(SUN,V(), 'impact'), (GATE,OUT, 'escape'),
@@ -316,3 +319,49 @@ class FlightTests(unittest.TestCase):
             self.assertEqual(pacer.hz, 144)
             pacer.wait()
             self.assertAlmostEqual(pacer.deadline, 1.1+1/144)
+
+    def test_mouse_selects_exhaust_side_relative_to_heading(self):
+        for heading in (0, 37, 90, 182, -65):
+            for angle in (0, 90, 180, -90):
+                game = tutorial(pg.Surface((800,540)))
+                game.f.v = V(95,0).rotate(heading)
+                start = game.f.v.copy()
+                nozzle = V(1,0).rotate(heading+angle)
+                point = game.project(game.f.p) + nozzle.rotate(35)*65
+                game.event(pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=point))
+                self.assertEqual(game.mouse_nozzle, angle)
+                game.apply_controls()
+                self.assertEqual((game.f.v-start).normalize(), -nozzle)
+                game.event(pg.event.Event(pg.MOUSEMOTION, pos=(5,5)))
+                self.assertEqual(game.mouse_nozzle, angle)
+                self.assertTrue(game.follow)
+                game.event(pg.event.Event(pg.MOUSEBUTTONUP, button=1, pos=(5,5)))
+                self.assertFalse(game.apply_controls())
+
+    def test_mouse_outside_ship_pans_and_focus_loss_stops_thrust(self):
+        game = tutorial(pg.Surface((800,540)))
+        point = game.project(game.f.p)
+        game.event(pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=point+V(140,0)))
+        game.event(pg.event.Event(pg.MOUSEMOTION, pos=point+V(160,0)))
+        self.assertFalse(game.follow)
+        self.assertFalse(game.apply_controls())
+        game.event(pg.event.Event(pg.MOUSEBUTTONUP, button=1, pos=point))
+        game.event(pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=point-V(60,0)))
+        self.assertTrue(game.apply_controls())
+        game.event(pg.event.Event(pg.WINDOWFOCUSLOST))
+        self.assertFalse(game.apply_controls())
+
+    def test_click_to_retry(self):
+        game = tutorial(pg.Surface((800, 540)))
+        game.reset(3)
+        click = pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=(290,270))
+        for result in ('Impact', 'Missed exit'):
+            game.f.result = result
+            game.event(click)
+            self.assertEqual(game.level, 3)
+            self.assertIsNone(game.f.result)
+            self.assertIsNone(game.mouse_nozzle)
+            self.assertIsNone(game.pan)
+        game.f.result = 'Escaped'
+        game.event(click)
+        self.assertEqual(game.f.result, 'Escaped')

@@ -19,17 +19,16 @@ PLAYBACK_RATE = 2.0  # Simulation seconds per real second
 THRUST_RATE = 40.0
 FUEL_RATE = 12.0
 LOW_FUEL = .20
-EFFECT_LEVELS = {"engine": .85, "thrust": .75, "impact": .52, "escape": .48, "miss": .19,
+EFFECT_LEVELS = {"engine": .85, "impact": .52, "escape": .48, "miss": .19,
                  "warning": .16, "select": .22}
 RESULT_CUES = {"Impact": "impact", "Escaped": "escape", "Missed exit": "miss"}
-THRUSTERS = (
-    (pg.K_s, pg.K_DOWN, 0, 'S ↓ REAR'),
-    (pg.K_a, pg.K_LEFT, -90, 'A ← LEFT'),
-    (pg.K_d, pg.K_RIGHT, 90, 'D → RIGHT'),
-    (pg.K_w, pg.K_UP, 180, 'W ↑ BRAKE'),
-)
-KEY_ANGLES = {key: angle for letter, arrow_key, angle, _ in THRUSTERS
-              for key in (letter, arrow_key)}
+KEY_ANGLES = {pg.K_s: 0, pg.K_DOWN: 0, pg.K_a: -90, pg.K_LEFT: -90,
+              pg.K_d: 90, pg.K_RIGHT: 90, pg.K_w: 180, pg.K_UP: 180}
+SIDEBAR = 198
+NOZZLE_RADIUS = 105
+NOZZLES = {0: ('Front', 'Braking'), 180: ('Rear', 'Accelerating'),
+           -90: ('Left', 'Pushing right'), 90: ('Right', 'Pushing left')}
+
 
 ASSETS = Path(__file__).resolve().parent / "assets/last_burn"
 WEB = sys.platform == "emscripten"
@@ -327,7 +326,7 @@ def ship(s, p, d, scale, flame=None):
     n = d.rotate(90)
     def shape(color, coords):
         pg.draw.polygon(s,color,[p+(x*d+y*n)*scale for x,y in coords])
-    if scale >= 1:
+    if scale >= 1 and not flame:
         glow(s,p-d*12,32,(8,90,175))
         shape('#33bbff',[(-9,-4),(-26,0),(-9,4)])
         shape('#cbffff',[(-9,-2),(-20,0),(-9,2)])
@@ -384,7 +383,7 @@ class Game:
             if obj.kind not in ("rift", "hole", "mist"):
                 scaled_planet(obj.kind, round(obj.radius*self.zoom))
         self.follow = True
-        self.drag = self.pan = None
+        self.mouse_nozzle = self.pan = None
         self.held_keys = set()
         self.taps = set()
         self.powered = False
@@ -419,48 +418,104 @@ class Game:
         v = self.f.v
         return v.normalize() if v else V(1,0)
 
-    def controls(self):
-        h = self.s.get_height()
-        return [(V(69 + i*92,h-81), angle, name)
-                for i, (_, _, angle, name) in enumerate(THRUSTERS)]
+    @property
+    def flight_width(self):
+        return self.s.get_width() - SIDEBAR
 
-    def thrust(self, angle, power):
-        power = min(power, self.f.fuel)
-        if angle == 180:
-            if power >= self.f.v.length():
-                return -self.f.v
-            return -self.heading() * power
-        return self.heading().rotate(angle) * power
+    def nozzle_at(self, point):
+        """Return the clicked exhaust side in ship coordinates, fixed in screen pixels."""
+        if self.paused or self.f.result or not self.f.fuel or point[0] >= self.flight_width:
+            return None
+        offset = V(point) - self.project(self.render_position())
+        if not 0 < offset.length_squared() <= NOZZLE_RADIUS**2:
+            return None
+        nose = self.heading()
+        along, across = offset.dot(nose), offset.dot(nose.rotate(90))
+        if abs(along) >= abs(across):
+            return 0 if along > 0 else 180
+        return 90 if across > 0 else -90
 
-    def impulse(self):
-        if not self.drag:
-            return V()
-        start, angle, cursor = self.drag
-        return self.thrust(angle, start.distance_to(cursor)**1.5 * .025)
+    def draw_nozzles(self, pos):
+        if self.paused or self.f.result or not self.f.fuel:
+            return
+        selected = self.mouse_nozzle
+        if selected is None and pg.mouse.get_focused() and self.pan is None:
+            selected = self.nozzle_at(pg.mouse.get_pos())
+        if selected is None:
+            return
+        for angle in (0,90,180,-90):
+            d = self.heading().rotate(angle)
+            active = angle == selected
+            tint = GOLD if active else '#526f88'
+            points = [pos+d.rotate(a)*NOZZLE_RADIUS for a in range(-39,40,3)]
+            pg.draw.lines(self.s,tint,False,points,3 if active else 1)
+            if active:
+                pg.draw.circle(self.s,tint,pos+d*NOZZLE_RADIUS,4)
+
+    def draw_sidebar(self):
+        s, f = self.s, self.f
+        h = s.get_height()
+        x = self.flight_width
+        left, right = x+20, x+SIDEBAR-20
+        pg.draw.rect(s,'#091426',(x,0,SIDEBAR,h))
+        pg.draw.line(s,'#233852',(x,0),(x,h))
+        label(s,f'TUTORIAL   {self.level+1:02} / {len(TUTORIAL):02}',(left,34),12,MINT,bold=True)
+        label(s,self.system.name,(left,64),19,WHITE,bold=True)
+        pg.draw.line(s,'#233852',(left,94),(right,94))
+        low = f.fuel <= LOW_FUEL*self.system.fuel + 1e-8
+        color = RED if low else MINT
+        fraction = f.fuel/self.system.fuel
+        title = 'Empty' if not f.fuel else ('Low fuel' if low else 'Fuel')
+        label(s,title,(left,127),14,RED if low else MUTED)
+        label(s,f'{math.ceil(fraction*100-1e-9)}%',(right,127),17,color,'midright',True)
+        pg.draw.rect(s,'#263b53',(left,146,right-left,6),border_radius=3)
+        pg.draw.rect(s,color,(left,146,round((right-left)*fraction),6),border_radius=3)
+        label(s,'Speed',(left,185),14,MUTED)
+        label(s,f'{f.v.length():.1f}',(right,185),17,WHITE,'midright',True)
+        pg.draw.line(s,'#233852',(left,214),(right,214))
+        if self.mouse_nozzle is not None:
+            side, action = NOZZLES[self.mouse_nozzle]
+            label(s,side+' thruster',(left,249),15,GOLD,bold=True)
+            label(s,action,(left,274),14,WHITE)
+        elif not f.result and not self.paused:
+            label(s,'Hold near the ship',(left,249),14,WHITE,bold=True)
+            label(s,'Fire the thruster on',(left,274),13,MUTED)
+            label(s,'the side you click.',(left,293),13,MUTED)
+        shortcuts = [('M','Back' if self.saved_view else 'Map'),
+                     ('Space','Resume' if self.paused else 'Pause'),
+                     ('R','Restart'),('Esc','Menu')]
+        if f.result:
+            shortcuts.pop(1)
+        if not self.follow:
+            shortcuts.insert(0,('F','Follow ship'))
+        if self.paused:
+            shortcuts[:0] = [('N','Music off' if self.muted else 'Music on'),
+                             ('B','SFX off' if self.effects_muted else 'SFX on')]
+        for i,(key,action) in enumerate(reversed(shortcuts)):
+            y = h-34-i*31
+            label(s,action,(left,y),13,MUTED)
+            label(s,key,(right,y),13,WHITE,'midright',True)
 
     def stop_effects(self):
         for effect in self.effects.values():
             effect.stop()
 
-    def cue(self, name, strength=1):
+    def cue(self, name):
         if self.effects_muted or name not in self.effects:
             return
         effect = self.effects[name]
-        # Limit overlapping mouse bursts.
-        if effect.get_num_channels() < (2 if name == "thrust" else 1):
+        if not effect.get_num_channels():
             channel = effect.play()
             if channel:
-                channel.set_volume(EFFECT_LEVELS[name] * strength)
+                channel.set_volume(EFFECT_LEVELS[name])
 
-    def burn(self, impulse, continuous=False):
+    def burn(self, impulse):
         before = self.f.fuel
-        self.f.burn(impulse, FUEL_RATE / THRUST_RATE if continuous else 1)
+        self.f.burn(impulse, FUEL_RATE / THRUST_RATE)
         spent = before - self.f.fuel
         if spent > 0:
             self.cache_key = None
             self.coast_preview = None
-            if not continuous:
-                self.cue("thrust", min(1.7, .7 + spent * .06))
             if self.f.fuel <= LOW_FUEL * self.system.fuel + 1e-8 < before:
                 self.cue("warning")
         return spent > 0
@@ -470,6 +525,9 @@ class Game:
         # share the same acceleration and fuel budget as a single axis.
         angles = {KEY_ANGLES[k] for k in self.held_keys | self.taps}
         self.taps.clear()
+        if self.mouse_nozzle is not None:
+            # Exhaust points out of the selected nozzle, acceleration is opposite.
+            angles.add({0:180, 180:0, -90:90, 90:-90}[self.mouse_nozzle])
         forward = (0 in angles) - (180 in angles)
         side = (90 in angles) - (-90 in angles)
         if not (forward or side) or not self.f.fuel:
@@ -477,7 +535,7 @@ class Game:
         power = THRUST_RATE * STEP / PLAYBACK_RATE / math.hypot(forward, side)
         d = self.heading()
         axial = max(-self.f.v.length(), forward * power)
-        return self.burn(d * axial + d.rotate(90) * (side * power), continuous=True)
+        return self.burn(d * axial + d.rotate(90) * (side * power))
 
     def engine_audio(self):
         engine = self.effects.get("engine")
@@ -534,6 +592,10 @@ class Game:
                 self.cue("select")
                 self.start_music()
             return
+        if (e.type == pg.MOUSEBUTTONDOWN and e.button == 1
+                and self.f.result in ('Impact', 'Missed exit')):
+            self.reset()
+            return
         if e.type == pg.KEYDOWN:
             if e.key == pg.K_r:
                 self.reset()
@@ -546,7 +608,7 @@ class Game:
                     self.reset(self.level+1)
             elif e.key == pg.K_m:
                 self.cue("select")
-                self.pan = None
+                self.pan = self.mouse_nozzle = None
                 if self.saved_view is not None:
                     self.follow, self.zoom, self.cam = self.saved_view
                     self.saved_view = None
@@ -555,8 +617,8 @@ class Game:
                 else:
                     self.saved_view = self.follow, self.zoom, self.cam.copy()
                     self.follow = False
-                    self.zoom = min(self.s.get_width()-80, self.s.get_height()-280)/(2*self.system.size)
-                    self.cam = self.system.center + V(0,12/self.zoom)
+                    self.zoom = min(self.flight_width-80, self.s.get_height()-110)/(2*self.system.size)
+                    self.cam = self.system.center + V(SIDEBAR/2,0)/self.zoom
             elif e.key == pg.K_SPACE and not self.f.result:
                 self.cue("select")
                 self.paused = not self.paused
@@ -566,7 +628,7 @@ class Game:
                 self.powered = False
                 self.f.flash = 0
                 self.engine_audio()
-                self.drag = self.aim = None
+                self.mouse_nozzle = self.aim = None
                 if not self.paused:
                     self.focus_ship()
             elif e.key in KEY_ANGLES:
@@ -578,15 +640,14 @@ class Game:
             elif e.key == pg.K_f:
                 self.focus_ship()
             elif e.key == pg.K_ESCAPE:
-                if self.drag:
-                    self.drag = None
-                else:
-                    self.stop_effects()
-                    self.in_menu = True
+                self.stop_effects()
+                self.mouse_nozzle = self.pan = None
+                self.in_menu = True
         elif e.type == pg.KEYUP:
             self.blocked_keys.discard(e.key)
             self.held_keys.discard(e.key)
         elif e.type == pg.WINDOWFOCUSLOST:
+            self.mouse_nozzle = self.pan = None
             self.held_keys.clear()
             self.taps.clear()
         elif e.type == pg.MOUSEWHEEL:
@@ -595,26 +656,19 @@ class Game:
             self.zoom = min(2.5,max(.015,old*1.15**e.y))
             self.cam += offset*(1/old-1/self.zoom)
             self.follow = False
-        elif e.type == pg.MOUSEBUTTONDOWN:
-            if e.button in (2,3) or e.button == 1 and e.pos[1] < self.s.get_height()-130:
+        elif e.type == pg.MOUSEBUTTONDOWN and e.pos[0] < self.flight_width:
+            if e.button == 1:
+                self.mouse_nozzle = self.nozzle_at(e.pos)
+            if e.button in (2,3) or (e.button == 1 and self.mouse_nozzle is None):
                 self.pan = V(e.pos)
-            elif e.button == 1 and not self.paused and not self.f.result and self.f.fuel:
-                for pos, angle, _ in self.controls():
-                    if abs(pos.x-e.pos[0])<43 and abs(pos.y+10-e.pos[1])<42:
-                        self.drag = V(e.pos), angle, V(e.pos)
-        elif e.type == pg.MOUSEMOTION:
-            if self.drag:
-                self.drag = self.drag[0], self.drag[1], V(e.pos)
-            if self.pan is not None:
-                self.cam -= (V(e.pos)-self.pan)/self.zoom
-                self.follow = False
-                self.pan = V(e.pos)
+        elif e.type == pg.MOUSEMOTION and self.pan is not None:
+            self.cam -= (V(e.pos)-self.pan)/self.zoom
+            self.follow = False
+            self.pan = V(e.pos)
         elif e.type == pg.MOUSEBUTTONUP:
             self.pan = None
-            if e.button == 1 and self.drag:
-                self.drag = self.drag[0], self.drag[1], V(e.pos)
-                self.burn(self.impulse())
-                self.drag = None
+            if e.button == 1:
+                self.mouse_nozzle = None
 
     def update(self,dt):
         if self.in_menu:
@@ -636,17 +690,19 @@ class Game:
                 self.clock = 0
                 break
         self.engine_audio()
+        if not self.f.fuel:
+            self.mouse_nozzle = None
         if self.f.result:
             self.finish_time += dt
-            self.drag = None
+            self.mouse_nozzle = None
         if self.follow:
             self.track()
         f = self.f
-        if self.drag or (self.powered and not f.result):
+        if self.powered and not f.result:
             # Rapidly changing aim uses a coarser preview. Rebuild at full
             # physics resolution as soon as the burst is committed.
             if self.aim is None:
-                self.aim = Prediction(f.p, f.v+self.impulse(), self.system, f.elapsed)
+                self.aim = Prediction(f.p, f.v, self.system, f.elapsed)
             self.aim.extend(f.elapsed, 64, stride=12)
             if self.aim.result or self.aim.tick >= f.elapsed + 2880:
                 self.path = [p for _,p in self.aim.points]
@@ -661,7 +717,7 @@ class Game:
         self.aim = None
         key = (self.level, f.result)
         if self.cache_key != key:
-            self.prediction = Prediction(f.p, f.v+self.impulse(), self.system, f.elapsed)
+            self.prediction = Prediction(f.p, f.v, self.system, f.elapsed)
             self.cache_key = key
         if not f.result:
             self.prediction.extend(f.elapsed, 140 if self.level < 5 else 64)
@@ -772,7 +828,8 @@ class Game:
             return
         self.origin.update(self.s.get_rect().center)
         s, f, z = self.s, self.f, self.zoom
-        w,h = s.get_size()
+        w,h = self.flight_width,s.get_height()
+        s.set_clip((0,0,w,h))
         s.blit(background(w,h,self.in_menu),(0,0))
         for x,y,b in self.stars:
             pos = ((x*w-self.cam.x*b*.0006)%w,(y*h-self.cam.y*b*.0006)%h)
@@ -780,9 +837,9 @@ class Game:
         g = self.draw_world()
         remaining = self.system.size - f.p.distance_to(self.system.center)
         if remaining < 350 and not f.result:
-            label(s, f'System boundary in {math.ceil(remaining)} units', (w//2, 105), 15, RED, 'center', True)
+            label(s, f'System boundary in {math.ceil(remaining)} units', (w//2, 31), 15, RED, 'center', True)
         elif not f.result and f.elapsed < 720:
-            label(s, self.system.hint, (w//2, 100), 14, WHITE, 'center')
+            label(s, self.system.hint, (w//2, 31), 14, WHITE, 'center')
         for line in f.trails:
             if len(line)>1:
                 pg.draw.lines(s,'#477699',False,[self.project(p) for p in line],2)
@@ -813,11 +870,9 @@ class Game:
                 d = V(1,0).rotate(i*137.5)
                 point = pos+d*(12+(1-(1-age)**3)*(35+91*math.sin(i*8)**2))
                 pg.draw.line(s,tint,point,point+d*(1-age)*13,1+int(2*(1-age)))
-        dv = self.impulse()
-        if dv:
-            arrow(s,pos,pos+dv.normalize()*(30+dv.length()),GOLD,3)
+        self.draw_nozzles(pos)
         for target,name,tint in [(g,'EXIT',MINT),(pos,'SHIP',WHITE)]:
-            safe = pg.Rect(64,112,w-128,h-295)
+            safe = pg.Rect(46,58,w-92,h-104)
             if name == "EXIT" and safe.inflate(60,40).collidepoint(target):
                 continue
             if not safe.collidepoint(target):
@@ -837,46 +892,10 @@ class Game:
                     else:
                         arrow(s,edge-unit*16,edge,tint)
                         label(s,name,edge-unit*43,13,tint,'center',True)
-        panel(s,(18,16,w-36,62))
-        label(s,'LAST BURN',(36,38),19,WHITE,bold=True)
-        label(s,f'{self.level+1:02}   /   {self.system.name.upper()}',(36,60),11,MUTED)
-        status = f.result or ("PAUSED" if self.paused else "IN FLIGHT")
-        label(s,status.upper(),(w*.33,47),16,RED if f.result in ('Impact', 'Missed exit') else MINT,'center',True)
-        label(s,f'SPEED   {f.v.length():.1f}',(w*.47,36),14)
-        label(s,'1–6   Levels    M   Back' if self.saved_view else '1–6   Levels    M   Map',(w*.47,59),11,MUTED)
-        label(s,self.audio_status(),(w-38,60),11,MUTED,'midright')
-        label(s,f'{z:.0%}    /    {"FOLLOW" if self.follow else "FREE CAM"}',(w-38,36),13,MUTED,'midright')
-        panel(s,(18,h-132,w-36,114))
-        for center,angle,name in self.controls():
-            active = (self.drag and self.drag[1]==angle) or (self.powered and any(KEY_ANGLES[k]==angle for k in self.held_keys))
-            tint = GOLD if active else MINT
-            pg.draw.rect(s,'#243b54' if active else '#192c43',(center.x-41,center.y-41,82,84),border_radius=9)
-            d = self.heading().rotate(angle)
-            ship(s,center,self.heading(),.64)
-            arrow(s,center+d*13,center+d*26,tint)
-            pg.draw.circle(s,GOLD,center-d*13,3)
-            label(s,name,center+V(0,35),10,WHITE,'center',True)
-        x = 409
-        low = f.fuel <= LOW_FUEL * self.system.fuel + 1e-8
-        fuel_label = 'EMPTY' if not f.fuel else ('LOW FUEL' if low else 'FUEL')
-        label(s,f'{fuel_label}   {f.fuel:.1f} / {self.system.fuel}',(x,h-103),14,RED if low else WHITE,bold=True)
-        pg.draw.rect(s,'#314760',(x,h-84,180,8))
-        pg.draw.rect(s,GOLD,(x,h-84,180*f.fuel/self.system.fuel,8))
-        pg.draw.rect(s,RED if low else MINT,(x,h-84,180*max(0,f.fuel-dv.length())/self.system.fuel,8))
-        label(s,f'Burst   {dv.length():.1f}' if self.drag else ("Thrust disabled" if self.paused else "Tap, hold or drag"),(x,h-51),14,GOLD)
-        if w>=790:
-            label(s,"Space   Resume" if self.paused else "Space   Pause    R   Retry",(604,h-103),13)
-            label(s,'Drag: pan   Wheel: zoom',(604,h-77),13,MUTED)
-            label(s,'F   Follow    Esc   Menu',(604,h-51),13,MUTED)
-        if w>=1100:
-            label(s,'JUMP GATE',(w-41,h-99),13,MINT,'midright',True)
-            label(s,f'Align within {self.system.tolerance}°',(w-41,h-72),13,WHITE,'midright')
-            label(s,f'Preview   {24 / PLAYBACK_RATE:g} seconds',(w-41,h-49),12,MUTED,'midright')
-        if self.drag:
-            a,_,b = self.drag
-            pg.draw.line(s,GOLD,a,b,2)
-            pg.draw.circle(s,GOLD,b,6,2)
-            label(s,f'{dv.length():.1f}',b-V(0,22),15,GOLD,'center',True)
+        s.set_clip(None)
+        self.draw_sidebar()
+        if self.paused:
+            label(s,'PAUSED',(w//2,72),20,GOLD,'center',True)
         if f.result or self.system.inside(f.p):
             panel(s,(w//2-180,94,360,68))
             title, hint = 'Follow the gate chevrons', 'Adjust course inside the circle'
@@ -885,7 +904,7 @@ class Game:
                 title = 'Tutorial complete' if final else 'Escaped'
                 hint = 'Enter   Main menu' if final else 'Enter   Next level     R   Retry'
             elif f.result:
-                title, hint = f.result, 'Press R to fly again'
+                title, hint = f.result, 'Press R or click to fly again'
             label(s,title,(w//2,115),19,MINT if f.result=='Escaped' else GOLD,'center',True)
             label(s,hint,(w//2,143),14,WHITE,'center')
 
@@ -995,7 +1014,7 @@ async def main():
         game.draw()
         if show_fps:
             target = f"{pacer.hz} Hz" if pacer else "browser"
-            label(screen, f"{fps} FPS  /  {target}", (screen.get_width()-24, 96),
+            label(screen, f"{fps} FPS  /  {target}", (game.flight_width-16, 20),
                   14, MINT, 'midright', True)
         pg.display.flip()
 
