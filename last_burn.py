@@ -473,23 +473,6 @@ class Game:
         label(s,'Speed',(left,185),14,MUTED)
         label(s,f'{f.v.length():.1f}',(right,185),17,WHITE,'midright',True)
         pg.draw.line(s,'#233852',(left,214),(right,214))
-        if self.mouse_nozzle is not None:
-            side, action = NOZZLES[self.mouse_nozzle]
-            label(s,side+' thruster',(left,245),15,GOLD,bold=True)
-            label(s,action,(left,267),14,WHITE)
-        elif not f.result and not self.paused:
-            label(s,'Hold near the ship',(left,245),14,WHITE,bold=True)
-            label(s,'Fire the thruster on',(left,267),13,MUTED)
-            label(s,'the side you click.',(left,284),13,MUTED)
-        if not f.result and not self.paused:
-            label(s,'Keyboard',(left,310),14,WHITE,bold=True)
-            for i,(key,action) in enumerate([('S / ↓','Accelerate'),
-                                             ('W / ↑','Brake'),
-                                             ('A / ←','Thrust left'),
-                                             ('D / →','Thrust right')]):
-                y = 330 + i*17
-                label(s,action,(left,y),13,MUTED)
-                label(s,key,(right,y),13,WHITE,'midright',True)
         shortcuts = [('M','Back' if self.saved_view else 'Map'),
                      ('Space','Resume' if self.paused else 'Pause'),
                      ('R','Restart'),('Esc','Menu')]
@@ -500,6 +483,30 @@ class Game:
         if self.paused:
             shortcuts[:0] = [('N','Music off' if self.muted else 'Music on'),
                              ('B','SFX off' if self.effects_muted else 'SFX on')]
+        # Compress the input reference when a short window leaves no room above
+        # the shortcut list.
+        list_top = h - 34 - (len(shortcuts)-1)*31 - 8
+        roomy = list_top >= 423
+        heading_y, heading_size, body_y, body_gap, body_size = (
+            (249, 14, 272, 19, 13) if roomy else (232, 13, 251, 16, 12))
+        keys_y, row_y, row_step, key_size = (322, 345, 20, 13) if roomy else (292, 312, 16, 12)
+        if self.mouse_nozzle is not None:
+            side, action = NOZZLES[self.mouse_nozzle]
+            label(s,side+' thruster',(left,heading_y),heading_size+1,GOLD,bold=True)
+            label(s,action,(left,body_y),body_size+1,WHITE)
+        elif not f.result and not self.paused:
+            label(s,'Hold near the ship',(left,heading_y),heading_size,WHITE,bold=True)
+            label(s,'Fire the thruster on',(left,body_y),body_size,MUTED)
+            label(s,'the side you click.',(left,body_y+body_gap),body_size,MUTED)
+        if not f.result and not self.paused:
+            label(s,'Keyboard',(left,keys_y),heading_size,WHITE,bold=True)
+            for i,(key,action) in enumerate([('S / ↓','Accelerate'),
+                                             ('W / ↑','Brake'),
+                                             ('A / ←','Thrust left'),
+                                             ('D / →','Thrust right')]):
+                y = row_y + i*row_step
+                label(s,action,(left,y),key_size,MUTED)
+                label(s,key,(right,y),key_size,WHITE,'midright',True)
         for i,(key,action) in enumerate(reversed(shortcuts)):
             y = h-34-i*31
             label(s,action,(left,y),13,MUTED)
