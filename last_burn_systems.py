@@ -58,7 +58,14 @@ class System:
         self.center = bodies[0].center
         self.warp = warp
         self.masses = [b for b in bodies if b.mu]
-        self.solids = [b for b in bodies if b.kind not in ('mist','rift')]
+        self.solids = [b for b in bodies if b.kind not in ('mist','rift','asteroid')]
+        # A ship outside an asteroid belt's annulus cannot hit any of its rocks.
+        belts = {}
+        for rock in bodies:
+            if rock.kind == 'asteroid':
+                belts.setdefault((*rock.center, rock.orbit, rock.radius), []).append(rock)
+        self.belts = [(V(x,y), max(0,orbit-r)**2, (orbit+r)**2, rocks)
+                      for (x,y,orbit,r), rocks in belts.items()]
         self.mist = [b for b in bodies if b.kind == 'mist']
 
     def inside(self,p):
@@ -67,7 +74,7 @@ class System:
 
 b = body
 SYSTEMS = [
-    System('First Light','Fly through the green circle along the arrow.',2300,(2480,-320),-12.4,32,218,125,[
+    System('First Light','Enter the jump gate heading in the direction of the chevrons.',2300,(2480,-320),-12.4,32,218,125,[
         b('sun',1110,420),b('ice',580,-365),b('rock',1670,-110),b('moon',2110,-800)]),
     System('High Tide','Skim the gas giant and climb past its moons.',2600,(3040,-810),-15,31,215,125,[
         b('giant',1500,240),b('rock',800,-590),b('moon',1260,-180),b('ice',2270,25),b('moon',2460,-1150)]),
